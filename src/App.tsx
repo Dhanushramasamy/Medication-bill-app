@@ -350,6 +350,8 @@ export default function App() {
         open={modalOpen}
         mode={modalMode}
         submission={modalSubmission}
+        kpis={stockData?.kpis ?? null}
+        stocks={stocks}
         liveSummaryText={stockData?.whatsappSummaryText ?? ''}
         reportDate={stockData?.kpis.reportDate ?? getISTDateString(0)}
         onClose={() => setModalOpen(false)}

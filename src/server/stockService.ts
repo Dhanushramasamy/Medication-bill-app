@@ -1,4 +1,5 @@
 import {
+  CONFIRMED_OPENING_STOCK_2026_11_28,
   DEMO_INITIAL_STOCK_MAP,
   MASTER_MEDICINES,
   getMedicineUom,
@@ -29,12 +30,11 @@ interface DemoLedgerState {
 }
 
 function createInitialDemoLedger(): DemoLedgerState {
-  const todayIST = getISTDateString(0);
-  const yesterdayIST = getISTDateString(-1);
+  const openingDate = '2026-11-28';
 
   const stocks = new Map<string, MedicineStockItem>();
   for (const med of MASTER_MEDICINES) {
-    const base = DEMO_INITIAL_STOCK_MAP[med.name] ?? 20;
+    const base = DEMO_INITIAL_STOCK_MAP[med.name] ?? 0;
     stocks.set(med.name, {
       name: med.name,
       uom: med.uom,
@@ -42,124 +42,40 @@ function createInitialDemoLedger(): DemoLedgerState {
       fromGodown: 0,
       batchUsage: 0,
       closingStock: base,
-      lastUpdated: yesterdayIST,
+      lastUpdated: base > 0 ? openingDate : undefined,
     });
   }
 
-  const seedItemsToday: MedicineSubmissionItem[] = [
-    {
-      medicineName: 'Choline',
-      uom: 'kg',
-      expectedOpening: 185,
-      openingOverride: null,
-      effectiveOpening: 185,
-      batches: { b1b3: 4.5, b2b5: 3.5, b4b6: 4, b8b9: 2.5, b7b10: 3, c1c2: 2.5 },
-      totalBatchUsage: 20,
-      fromGodown: 50,
-      closingStock: 215,
-    },
-    {
-      medicineName: 'Livin H',
-      uom: 'lit',
-      expectedOpening: 44,
-      openingOverride: null,
-      effectiveOpening: 44,
-      batches: { b1b3: 1.5, b2b5: 1, b4b6: 1.5, b8b9: 1, b7b10: 1, c1c2: 0.5 },
-      totalBatchUsage: 6.5,
-      fromGodown: 20,
-      closingStock: 57.5,
-    },
-    {
-      medicineName: 'BMD',
-      uom: 'kg',
-      expectedOpening: 74.5,
-      openingOverride: null,
-      effectiveOpening: 74.5,
-      batches: { b1b3: 2, b2b5: 2.5, b4b6: 2, b8b9: 1.5, b7b10: 2, c1c2: 1 },
-      totalBatchUsage: 11,
-      fromGodown: 0,
-      closingStock: 63.5,
-    },
-    {
-      medicineName: 'Rice Brain Oil',
-      uom: 'lit',
-      expectedOpening: 126,
-      openingOverride: null,
-      effectiveOpening: 126,
-      batches: { b1b3: 5, b2b5: 4, b4b6: 5, b8b9: 3, b7b10: 4, c1c2: 3 },
-      totalBatchUsage: 24,
-      fromGodown: 40,
-      closingStock: 142,
-    },
-  ];
-
-  for (const item of seedItemsToday) {
-    stocks.set(item.medicineName, {
-      name: item.medicineName,
+  const openingItems: MedicineSubmissionItem[] =
+    CONFIRMED_OPENING_STOCK_2026_11_28.map((item) => ({
+      medicineName: item.name,
       uom: item.uom,
-      openingStock: item.effectiveOpening,
-      fromGodown: item.fromGodown,
-      batchUsage: item.totalBatchUsage,
-      closingStock: item.closingStock,
-      lastUpdated: todayIST,
-    });
-  }
-
-  const todaySub: SubmissionRecord = {
-    id: 'sub-seed-today',
-    timestampIST: `${todayIST} 07:45:12`,
-    entryType: "Today's Entry",
-    entryDate: todayIST,
-    rowsAppended: 1,
-    items: seedItemsToday,
-    totalFromGodown: 110,
-    totalBatchUsage: 61.5,
-    whatsappText: '',
-  };
-  todaySub.whatsappText = formatSubmissionWhatsApp(todaySub);
-
-  const seedItemsYesterday: MedicineSubmissionItem[] = [
-    {
-      medicineName: 'DLM',
-      uom: 'kg',
-      expectedOpening: 175,
-      openingOverride: null,
-      effectiveOpening: 175,
-      batches: { b1b3: 2.5, b2b5: 2, b4b6: 2.5, b8b9: 2, b7b10: 2, c1c2: 1.5 },
-      totalBatchUsage: 12.5,
+      expectedOpening: 0,
+      openingOverride: item.openingStock,
+      effectiveOpening: item.openingStock,
+      batches: { b1b3: 0, b2b5: 0, b4b6: 0, b8b9: 0, b7b10: 0, c1c2: 0 },
+      totalBatchUsage: 0,
       fromGodown: 0,
-      closingStock: 162.5,
-    },
-    {
-      medicineName: 'DCP',
-      uom: 'kg',
-      expectedOpening: 295,
-      openingOverride: null,
-      effectiveOpening: 295,
-      batches: { b1b3: 5, b2b5: 5, b4b6: 4, b8b9: 4, b7b10: 4, c1c2: 3 },
-      totalBatchUsage: 25,
-      fromGodown: 50,
-      closingStock: 320,
-    },
-  ];
+      closingStock: item.openingStock,
+    }));
 
-  const yesterdaySub: SubmissionRecord = {
-    id: 'sub-seed-yesterday',
-    timestampIST: `${yesterdayIST} 17:18:40`,
-    entryType: "Today's Entry",
-    entryDate: yesterdayIST,
-    rowsAppended: 1,
-    items: seedItemsYesterday,
-    totalFromGodown: 50,
-    totalBatchUsage: 37.5,
+  const openingSub: SubmissionRecord = {
+    id: 'sub-opening-2026-11-28',
+    timestampIST: '2026-11-28 00:00:00',
+    entryType: 'Opening Stock',
+    entryDate: openingDate,
+    rowsAppended: Math.ceil(openingItems.length / 5),
+    items: openingItems,
+    totalFromGodown: 0,
+    totalBatchUsage: 0,
     whatsappText: '',
   };
-  yesterdaySub.whatsappText = formatSubmissionWhatsApp(yesterdaySub);
+  openingSub.whatsappText = formatSubmissionWhatsApp(openingSub);
 
   return {
-    reportDate: todayIST,
+    reportDate: openingDate,
     stocks,
-    recentSubmissions: [todaySub, yesterdaySub],
+    recentSubmissions: [openingSub],
   };
 }
 
