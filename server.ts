@@ -1,0 +1,72 @@
+import 'dotenv/config';
+import express from 'express';
+import http from 'http';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import {
+  fetchStockSummary,
+  submitInventoryEntries,
+} from './src/server/stockService.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+async function startServer() {
+  const app = express();
+  const httpServer = http.createServer(app);
+  const PORT = 3000;
+
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/stock', async (_req, res) => {
+    try {
+      const summary = await fetchStockSummary();
+      res.json(summary);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to load stock summary.';
+      res.status(502).json({ ok: false, error: message });
+    }
+  });
+
+  app.post('/api/submit', async (req, res) => {
+    try {
+      const result = await submitInventoryEntries(req.body);
+      res.json(result);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to submit inventory entry.';
+      const status =
+        message.includes('cannot be negative') ||
+        message.includes('Invalid') ||
+        message.includes('required')
+          ? 400
+          : 502;
+      res.status(status).json({ ok: false, error: message });
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`NSR Poultry Farm Medicine Mill server listening on port ${PORT}`);
+  });
+}
+
+startServer();

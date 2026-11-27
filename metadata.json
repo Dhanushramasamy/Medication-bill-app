@@ -1,0 +1,6 @@
+{
+  "name": "NSR Poultry Farm — Medicine Mill Stock Tracker",
+  "description": "Mobile-first daily medicine mill inventory entry, live stock lookup, 52-column Google Sheets sync, and WhatsApp reporting for NSR Poultry Farm.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
