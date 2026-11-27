@@ -283,17 +283,18 @@ export async function fetchStockSummary(): Promise<StockSummaryResponse> {
   }
 
   const stocks = mergeRemoteStocksWithMaster(data.stocks);
+  const sumGodown = roundQty(stocks.reduce((acc, item) => acc + item.fromGodown, 0));
+  const sumUsage = roundQty(stocks.reduce((acc, item) => acc + item.batchUsage, 0));
+  const sumClosing = roundQty(stocks.reduce((acc, item) => acc + item.closingStock, 0));
+
   const totalFromGodown = roundQty(
-    data.kpis?.totalFromGodown ??
-      stocks.reduce((acc, item) => acc + item.fromGodown, 0)
+    data.kpis?.totalFromGodown || sumGodown
   );
   const totalBatchUsage = roundQty(
-    data.kpis?.totalBatchUsage ??
-      stocks.reduce((acc, item) => acc + item.batchUsage, 0)
+    data.kpis?.totalBatchUsage || sumUsage
   );
   const totalClosingStock = roundQty(
-    data.kpis?.totalClosingStock ??
-      stocks.reduce((acc, item) => acc + item.closingStock, 0)
+    data.kpis?.totalClosingStock || sumClosing
   );
 
   const summary: StockSummaryResponse = {
@@ -308,7 +309,7 @@ export async function fetchStockSummary(): Promise<StockSummaryResponse> {
     stocks,
     recentSubmissions: Array.isArray(data.recentSubmissions)
       ? data.recentSubmissions
-      : demoLedger.recentSubmissions,
+      : [],
     whatsappSummaryText: '',
   };
 
@@ -507,6 +508,7 @@ export async function submitInventoryEntries(
     reportDate?: string;
     kpis?: Partial<StockSummaryResponse['kpis']>;
     stocks?: Array<Partial<MedicineStockItem>>;
+    recentSubmissions?: SubmissionRecord[];
     whatsappSummaryText?: string;
   };
 
@@ -514,51 +516,55 @@ export async function submitInventoryEntries(
     throw new Error(remoteData.error || 'Apps Script rejected submission');
   }
 
-  demoLedger.recentSubmissions = [
-    submission,
-    ...demoLedger.recentSubmissions,
-  ].slice(0, 25);
+  let updatedStock: StockSummaryResponse;
+  if (remoteData.stocks) {
+    const mergedStocks = mergeRemoteStocksWithMaster(remoteData.stocks);
+    const sumGodown = roundQty(
+      mergedStocks.reduce((acc, s) => acc + s.fromGodown, 0)
+    );
+    const sumUsage = roundQty(
+      mergedStocks.reduce((acc, s) => acc + s.batchUsage, 0)
+    );
+    const sumClosing = roundQty(
+      mergedStocks.reduce((acc, s) => acc + s.closingStock, 0)
+    );
 
-  const updatedStock = remoteData.stocks
-    ? {
-        source: 'google_sheets' as const,
-        kpis: {
-          reportDate:
-            remoteData.kpis?.reportDate ||
-            remoteData.reportDate ||
-            payload.entryDate,
-          totalFromGodown: roundQty(remoteData.kpis?.totalFromGodown ?? totalFromGodown),
-          totalBatchUsage: roundQty(remoteData.kpis?.totalBatchUsage ?? totalBatchUsage),
-          totalClosingStock: roundQty(
-            remoteData.kpis?.totalClosingStock ??
-              mergeRemoteStocksWithMaster(remoteData.stocks).reduce(
-                (acc, s) => acc + s.closingStock,
-                0
-              )
-          ),
-          activeMedicineCount: mergeRemoteStocksWithMaster(remoteData.stocks).filter(
-            (s) => s.closingStock > 0
-          ).length,
-        },
-        stocks: mergeRemoteStocksWithMaster(remoteData.stocks),
-        recentSubmissions: demoLedger.recentSubmissions,
-        whatsappSummaryText:
-          remoteData.whatsappSummaryText ||
-          formatLiveStockWhatsApp({
-            source: 'google_sheets',
-            kpis: {
-              reportDate: payload.entryDate,
-              totalFromGodown,
-              totalBatchUsage,
-              totalClosingStock: 0,
-              activeMedicineCount: 0,
-            },
-            stocks: mergeRemoteStocksWithMaster(remoteData.stocks),
-            recentSubmissions: demoLedger.recentSubmissions,
-            whatsappSummaryText: '',
-          }),
-      }
-    : await fetchStockSummary();
+    const kpis = {
+      reportDate:
+        remoteData.kpis?.reportDate ||
+        remoteData.reportDate ||
+        payload.entryDate,
+      totalFromGodown: roundQty(
+        remoteData.kpis?.totalFromGodown || sumGodown || totalFromGodown
+      ),
+      totalBatchUsage: roundQty(
+        remoteData.kpis?.totalBatchUsage || sumUsage || totalBatchUsage
+      ),
+      totalClosingStock: roundQty(
+        remoteData.kpis?.totalClosingStock || sumClosing
+      ),
+      activeMedicineCount: mergedStocks.filter((s) => s.closingStock > 0).length,
+    };
+
+    const recentSubmissions = Array.isArray(remoteData.recentSubmissions)
+      ? remoteData.recentSubmissions
+      : [submission];
+
+    updatedStock = {
+      source: 'google_sheets',
+      kpis,
+      stocks: mergedStocks,
+      recentSubmissions,
+      whatsappSummaryText: '',
+    };
+    updatedStock.whatsappSummaryText =
+      typeof remoteData.whatsappSummaryText === 'string' &&
+      remoteData.whatsappSummaryText.trim()
+        ? remoteData.whatsappSummaryText
+        : formatLiveStockWhatsApp(updatedStock);
+  } else {
+    updatedStock = await fetchStockSummary();
+  }
 
   return {
     ok: true,
