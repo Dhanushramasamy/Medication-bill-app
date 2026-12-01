@@ -11,7 +11,17 @@ export type BatchKey =
   | 'b4b6'
   | 'b8b9'
   | 'b7b10'
-  | 'c1c2';
+  | 'c1c2'
+  | 'g1g2';
+
+export type BatchGroupLabel =
+  | 'B1&B3'
+  | 'B2&B5'
+  | 'B4&B6'
+  | 'B8&B9'
+  | 'B7&B10'
+  | 'C1&C2'
+  | 'G1&G2';
 
 export interface BatchUsage {
   b1b3: number;
@@ -20,6 +30,7 @@ export interface BatchUsage {
   b8b9: number;
   b7b10: number;
   c1c2: number;
+  g1g2: number;
 }
 
 export interface MedicineMaster {
@@ -32,6 +43,7 @@ export interface MedicineStockItem {
   uom: Uom;
   openingStock: number;
   fromGodown: number;
+  batches?: BatchUsage;
   batchUsage: number;
   closingStock: number;
   lastUpdated?: string;
@@ -39,20 +51,11 @@ export interface MedicineStockItem {
 
 export interface KpiSummary {
   reportDate: string;
+  totalOpeningStock?: number;
   totalFromGodown: number;
   totalBatchUsage: number;
   totalClosingStock: number;
   activeMedicineCount: number;
-}
-
-export interface MedicineEntryDraft {
-  id: string;
-  medicineName: string;
-  overrideOpeningEnabled: boolean;
-  overrideOpeningValue: string;
-  batches: Record<BatchKey, string>;
-  fromGodown: string;
-  confirmRemove: boolean;
 }
 
 export interface MedicineSubmissionItem {
@@ -73,6 +76,8 @@ export interface SubmissionRecord {
   entryType: EntryType;
   entryDate: string;
   rowsAppended: number;
+  completedSets?: BatchGroupLabel[];
+  transferDirection?: 'in' | 'out';
   items: MedicineSubmissionItem[];
   totalFromGodown: number;
   totalBatchUsage: number;
@@ -84,12 +89,16 @@ export interface StockSummaryResponse {
   kpis: KpiSummary;
   stocks: MedicineStockItem[];
   recentSubmissions: SubmissionRecord[];
+  completedSetsByDate: Record<string, BatchGroupLabel[]>;
   whatsappSummaryText: string;
 }
 
 export interface SubmitPayload {
   entryType: EntryType;
   entryDate: string;
+  completedSets?: BatchGroupLabel[];
+  markGrindingComplete?: boolean;
+  transferDirection?: 'in' | 'out';
   items: Array<{
     medicineName: string;
     openingOverride: number | null;

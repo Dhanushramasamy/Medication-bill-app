@@ -1,4 +1,5 @@
 import type {
+  BatchGroupLabel,
   BatchKey,
   BatchUsage,
   EntryType,
@@ -7,14 +8,46 @@ import type {
   SubmitPayload,
 } from '../types/inventory.ts';
 
-export const BATCH_FIELDS: ReadonlyArray<{ key: BatchKey; label: string }> = [
+export interface BatchGroupDefinition {
+  key: BatchKey;
+  label: BatchGroupLabel;
+}
+
+/**
+ * The 7 fixed connected poultry batch set groups.
+ * Never split into standalone individual sets.
+ */
+export const BATCH_FIELDS: ReadonlyArray<BatchGroupDefinition> = [
   { key: 'b1b3', label: 'B1&B3' },
   { key: 'b2b5', label: 'B2&B5' },
   { key: 'b4b6', label: 'B4&B6' },
   { key: 'b8b9', label: 'B8&B9' },
   { key: 'b7b10', label: 'B7&B10' },
   { key: 'c1c2', label: 'C1&C2' },
+  { key: 'g1g2', label: 'G1&G2' },
 ];
+
+export const VALID_BATCH_GROUPS = new Set<BatchGroupLabel>(
+  BATCH_FIELDS.map((g) => g.label)
+);
+
+export function getBatchGroupByLabel(
+  label: BatchGroupLabel
+): BatchGroupDefinition {
+  return BATCH_FIELDS.find((g) => g.label === label) ?? BATCH_FIELDS[0];
+}
+
+export function createEmptyBatchUsage(): BatchUsage {
+  return {
+    b1b3: 0,
+    b2b5: 0,
+    b4b6: 0,
+    b8b9: 0,
+    b7b10: 0,
+    c1c2: 0,
+    g1g2: 0,
+  };
+}
 
 export const SHEET_HEADERS: string[] = (() => {
   const headers = ['Timestamp', 'Entry Type', 'Missed Date'];
@@ -28,6 +61,7 @@ export const SHEET_HEADERS: string[] = (() => {
       `B8&B9 (${i})`,
       `B7&B10 (${i})`,
       `C1&C2 (${i})`,
+      `G1&G2 (${i})`,
       `From Godown (${i})`
     );
     if (i < 5) {
@@ -100,12 +134,13 @@ export function sanitizeDecimalString(raw: string): string {
 
 export function sumBatches(batches: BatchUsage): number {
   return roundQty(
-    batches.b1b3 +
-      batches.b2b5 +
-      batches.b4b6 +
-      batches.b8b9 +
-      batches.b7b10 +
-      batches.c1c2
+    (batches.b1b3 || 0) +
+      (batches.b2b5 || 0) +
+      (batches.b4b6 || 0) +
+      (batches.b8b9 || 0) +
+      (batches.b7b10 || 0) +
+      (batches.c1c2 || 0) +
+      (batches.g1g2 || 0)
   );
 }
 
@@ -115,9 +150,16 @@ export function formatQty(val: number): string {
   return rounded.toFixed(3).replace(/\.?0+$/, '');
 }
 
+export function formatSignedGodown(val: number): string {
+  const rounded = roundQty(val);
+  if (rounded > 0) return `+${formatQty(rounded)}`;
+  if (rounded < 0) return `-${formatQty(Math.abs(rounded))}`;
+  return '0';
+}
+
 /**
- * Chunks unlimited medicines into ceil(N / 5) exact 52-column rows (Cols A..AZ)
- * matching the NSR Poultry Farm `Form Responses` Google Sheet schema.
+ * Chunks unlimited medicines into ceil(N / 5) exact 57-column rows (Cols A..BE)
+ * matching the NSR Poultry Farm `Form Responses` Google Sheet schema (with G1&G2).
  */
 export function buildSheetRows(
   payload: {
@@ -150,13 +192,14 @@ export function buildSheetRows(
           roundQty(item.batches.b8b9 || 0),
           roundQty(item.batches.b7b10 || 0),
           roundQty(item.batches.c1c2 || 0),
+          roundQty(item.batches.g1g2 || 0),
           roundQty(item.fromGodown || 0)
         );
         if (slot < 4) {
           row.push(slot < chunk.length - 1 ? 'Yes' : 'No');
         }
       } else {
-        row.push('', '', '', '', '', '', '', '', '');
+        row.push('', '', '', '', '', '', '', '', '', '');
         if (slot < 4) {
           row.push('');
         }
@@ -170,9 +213,18 @@ export function buildSheetRows(
 }
 
 export function formatSubmissionWhatsApp(record: SubmissionRecord): string {
+  const headerExtra =
+    record.completedSets && record.completedSets.length > 0
+      ? ` | ${record.completedSets.join(', ')} Grinding Complete`
+      : record.transferDirection === 'in'
+      ? ' | Godown -> Mill (+)'
+      : record.transferDirection === 'out'
+      ? ' | Mill -> Godown (-)'
+      : '';
+
   const lines: string[] = [
     '*NSR POULTRY FARM — MEDICINE MILL*',
-    `Date: ${formatDisplayDate(record.entryDate)} (${record.entryType})`,
+    `Date: ${formatDisplayDate(record.entryDate)} (${record.entryType}${headerExtra})`,
     `Logged: ${record.timestampIST} IST`,
     '--------------------------------',
   ];
@@ -181,56 +233,59 @@ export function formatSubmissionWhatsApp(record: SubmissionRecord): string {
     const batchParts = BATCH_FIELDS.filter((f) => item.batches[f.key] > 0).map(
       (f) => `${f.label}: ${formatQty(item.batches[f.key])}`
     );
+    const godownPart =
+      item.fromGodown > 0
+        ? `In: +${formatQty(item.fromGodown)}`
+        : item.fromGodown < 0
+        ? `Return: -${formatQty(Math.abs(item.fromGodown))}`
+        : `Godown: 0`;
+
     lines.push(
       `${idx + 1}. *${item.medicineName}* (${item.uom})`,
-      `   Open: ${formatQty(item.effectiveOpening)} | In: +${formatQty(item.fromGodown)} | Used: -${formatQty(item.totalBatchUsage)} | *Close: ${formatQty(item.closingStock)} ${item.uom}*`
+      `   Open: ${formatQty(item.effectiveOpening)} | ${godownPart} | Used: -${formatQty(item.totalBatchUsage)} | *Close: ${formatQty(item.closingStock)} ${item.uom}*`
     );
     if (batchParts.length > 0) {
-      lines.push(`   Batches: ${batchParts.join(', ')}`);
+      lines.push(`   Groups: ${batchParts.join(', ')}`);
     }
   });
 
   lines.push(
     '--------------------------------',
-    `Total From Godown: *+${formatQty(record.totalFromGodown)}*`,
+    `Godown Net: *${formatSignedGodown(record.totalFromGodown)}*`,
     `Total Batch Usage: *-${formatQty(record.totalBatchUsage)}*`,
-    `Items Logged: ${record.items.length} (${record.rowsAppended} sheet ${record.rowsAppended === 1 ? 'row' : 'rows'})`
+    `Items Logged: ${record.items.length}`
   );
 
   return lines.join('\n');
 }
 
 export function formatLiveStockWhatsApp(summary: StockSummaryResponse): string {
-  const movedToday = summary.stocks.filter(
-    (s) => s.fromGodown > 0 || s.batchUsage > 0
-  );
-  const lowStock = summary.stocks
-    .filter((s) => s.closingStock > 0 && s.closingStock <= 10)
-    .sort((a, b) => a.closingStock - b.closingStock)
-    .slice(0, 8);
+  const activeStock = summary.stocks
+    .filter((s) => s.closingStock > 0 || s.fromGodown !== 0 || s.batchUsage > 0)
+    .sort((a, b) => b.closingStock - a.closingStock);
+
+  const completedToday =
+    summary.completedSetsByDate?.[summary.kpis.reportDate] ?? [];
 
   const lines: string[] = [
     '*NSR POULTRY FARM — MEDICINE MILL SUMMARY*',
     `Report Date: ${formatDisplayDate(summary.kpis.reportDate)}`,
     '--------------------------------',
-    `From Godown: *+${formatQty(summary.kpis.totalFromGodown)}*`,
+    `Godown Net: *${formatSignedGodown(summary.kpis.totalFromGodown)}*`,
     `Total Batch Usage: *-${formatQty(summary.kpis.totalBatchUsage)}*`,
     `Total Closing Stock: *${formatQty(summary.kpis.totalClosingStock)}*`,
   ];
 
-  if (movedToday.length > 0) {
-    lines.push('', '*Today\'s Movements:*');
-    movedToday.forEach((item) => {
-      lines.push(
-        `• ${item.name}: In +${formatQty(item.fromGodown)} | Used -${formatQty(item.batchUsage)} | Close *${formatQty(item.closingStock)} ${item.uom}*`
-      );
-    });
+  if (completedToday.length > 0) {
+    lines.push(`Grinding Complete: ${completedToday.join(', ')}`);
   }
 
-  if (lowStock.length > 0) {
-    lines.push('', '*Low Stock Watch (<= 10):*');
-    lowStock.forEach((item) => {
-      lines.push(`• ${item.name}: *${formatQty(item.closingStock)} ${item.uom}*`);
+  if (activeStock.length > 0) {
+    lines.push('', '*Current Mill Closing Stock:*');
+    activeStock.forEach((item, idx) => {
+      lines.push(
+        `${idx + 1}. ${item.name}: *${formatQty(item.closingStock)} ${item.uom}*`
+      );
     });
   }
 

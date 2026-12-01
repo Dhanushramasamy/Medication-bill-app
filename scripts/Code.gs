@@ -8,11 +8,32 @@
  * 3. Ensure Script Property `APPS_SCRIPT_SECRET` is set under Project Settings -> Script Properties.
  * 4. Click Deploy -> Manage deployments -> Edit (pencil icon) -> Version: "New version" -> Deploy.
  *    (Updating the existing deployment keeps your exact same APPS_SCRIPT_WEBHOOK_URL!)
+ *
+ * CONNECTED BATCH GROUPS (7 Fixed Groups Only):
+ *   B1&B3, B2&B5, B4&B6, B8&B9, B7&B10, C1&C2, G1&G2
+ * A lightweight `Set Status` tab is auto-created on the first "Mark Grinding Complete" save
+ * to store per-day connected group completion without duplicating rows.
+ *
+ * FORM RESPONSES SCHEMA (57 Columns, A..BE):
+ *   Col A..C: Timestamp, Entry Type, Missed Date
+ *   Slots 1..4 (11 cols each): Medicine, Opening(Mill), B1&B3, B2&B5, B4&B6, B8&B9, B7&B10, C1&C2, G1&G2, From Godown, Add another medicine?
+ *   Slot 5 (10 cols):          Medicine, Opening(Mill), B1&B3, B2&B5, B4&B6, B8&B9, B7&B10, C1&C2, G1&G2, From Godown
  */
 
 var FORM_RESPONSES_NAMES = ['Form Responses', 'Form Responses 1'];
 var DAILY_LOG_NAMES = ['Daily Log', 'Daily Stock Log', 'DailyLog'];
 var WHATSAPP_SUMMARY_NAMES = ['WhatsApp Summary', 'Summary', 'Stock Summary'];
+var SET_STATUS_SHEET_NAME = 'Set Status';
+
+var VALID_BATCH_GROUPS = {
+  'B1&B3': true,
+  'B2&B5': true,
+  'B4&B6': true,
+  'B8&B9': true,
+  'B7&B10': true,
+  'C1&C2': true,
+  'G1&G2': true
+};
 
 var LIQUID_MEDICINES = {
   'livin h': true,
@@ -53,7 +74,6 @@ function formatDateIST_(value) {
   if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
     return str.slice(0, 10);
   }
-  // Handle DD/MM/YYYY or DD-MM-YYYY
   var dmy = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
   if (dmy) {
     return dmy[3] + '-' + ('0' + dmy[2]).slice(-2) + '-' + ('0' + dmy[1]).slice(-2);
@@ -116,10 +136,6 @@ function isSummaryRowName_(name) {
   );
 }
 
-/**
- * Scans the first 25 rows of a sheet to locate the table header row
- * even when there are title banners or KPI summary blocks above the table.
- */
 function findTableHeader_(values) {
   var maxScan = Math.min(values.length, 25);
   for (var r = 0; r < maxScan; r++) {
@@ -152,6 +168,11 @@ function findTableHeader_(values) {
       var colUom = headers.findIndex(function (h) {
         return h === 'uom' || h.indexOf('uom') !== -1 || h === 'unit' || h.indexOf('unit') !== -1;
       });
+      var findBatchCol = function (token) {
+        return headers.findIndex(function (h) {
+          return h.replace(/\s+/g, '') === token || h.replace(/\s+/g, '').indexOf(token) === 0;
+        });
+      };
       return {
         headerRow: r,
         colDate: colDate,
@@ -160,17 +181,20 @@ function findTableHeader_(values) {
         colOpen: colOpen,
         colGodown: colGodown,
         colUsage: colUsage,
-        colClose: colClose
+        colClose: colClose,
+        colB1B3: findBatchCol('b1&b3'),
+        colB2B5: findBatchCol('b2&b5'),
+        colB4B6: findBatchCol('b4&b6'),
+        colB8B9: findBatchCol('b8&b9'),
+        colB7B10: findBatchCol('b7&b10'),
+        colC1C2: findBatchCol('c1&c2'),
+        colG1G2: findBatchCol('g1&g2')
       };
     }
   }
   return null;
 }
 
-/**
- * Extracts medicine stock rows from a table sheet (`Daily Log` or `WhatsApp Summary`),
- * keeping the latest entry per medicine.
- */
 function readStocksFromTable_(sheet, stockMap, defaultDate) {
   if (!sheet || sheet.getLastRow() < 2) return defaultDate;
   var values = sheet.getDataRange().getValues();
@@ -188,15 +212,34 @@ function readStocksFromTable_(sheet, stockMap, defaultDate) {
       ? formatDateIST_(row[cols.colDate])
       : defaultDate;
 
+    var batches = {
+      b1b3: cols.colB1B3 >= 0 ? num_(row[cols.colB1B3]) : 0,
+      b2b5: cols.colB2B5 >= 0 ? num_(row[cols.colB2B5]) : 0,
+      b4b6: cols.colB4B6 >= 0 ? num_(row[cols.colB4B6]) : 0,
+      b8b9: cols.colB8B9 >= 0 ? num_(row[cols.colB8B9]) : 0,
+      b7b10: cols.colB7B10 >= 0 ? num_(row[cols.colB7B10]) : 0,
+      c1c2: cols.colC1C2 >= 0 ? num_(row[cols.colC1C2]) : 0,
+      g1g2: cols.colG1G2 >= 0 ? num_(row[cols.colG1G2]) : 0
+    };
+    var batchSum = num_(
+      batches.b1b3 +
+        batches.b2b5 +
+        batches.b4b6 +
+        batches.b8b9 +
+        batches.b7b10 +
+        batches.c1c2 +
+        batches.g1g2
+    );
+
     var openVal = cols.colOpen >= 0 ? num_(row[cols.colOpen]) : 0;
     var godownVal = cols.colGodown >= 0 ? num_(row[cols.colGodown]) : 0;
-    var usageVal = cols.colUsage >= 0 ? num_(row[cols.colUsage]) : 0;
+    var usageVal = cols.colUsage >= 0 ? num_(row[cols.colUsage]) : batchSum;
+    if (usageVal === 0 && batchSum > 0) usageVal = batchSum;
     var hasClose = cols.colClose >= 0 && hasNumericValue_(row[cols.colClose]);
     var closeVal = hasClose
       ? num_(row[cols.colClose])
       : Math.round((openVal + godownVal - usageVal) * 1000) / 1000;
 
-    // Keep latest date row for each medicine
     var key = medName.toLowerCase();
     var existing = stockMap[key];
     if (existing && existing.lastUpdated && rowDate < existing.lastUpdated) {
@@ -212,6 +255,7 @@ function readStocksFromTable_(sheet, stockMap, defaultDate) {
       uom: getUom_(medName, cols.colUom >= 0 ? row[cols.colUom] : ''),
       openingStock: openVal,
       fromGodown: godownVal,
+      batches: batches,
       batchUsage: usageVal,
       closingStock: closeVal,
       lastUpdated: rowDate
@@ -222,15 +266,86 @@ function readStocksFromTable_(sheet, stockMap, defaultDate) {
 }
 
 /**
- * Reads `Form Responses` (52-column schema) to build real Recent Submissions
- * and optionally derive stock balances if Daily Log / Summary returned empty.
+ * Reads per-date grinding completion badges for the 7 connected batch groups
+ * (`B1&B3`, `B2&B5`, `B4&B6`, `B8&B9`, `B7&B10`, `C1&C2`, `G1&G2`) from `Set Status`.
  */
+function readCompletedSetsByDate_(ss) {
+  var sheet = findSheet_(ss, [SET_STATUS_SHEET_NAME]);
+  var map = {};
+  if (!sheet || sheet.getLastRow() < 2) return map;
+
+  var values = sheet.getDataRange().getValues();
+  for (var r = 1; r < values.length; r++) {
+    var dateStr = values[r][0] ? formatDateIST_(values[r][0]) : '';
+    var groupId = String(values[r][1] || '').trim().toUpperCase();
+    var status = String(values[r][2] || 'Yes').trim().toLowerCase();
+    if (!dateStr || !VALID_BATCH_GROUPS[groupId]) continue;
+    if (status === 'no' || status === 'false') continue;
+
+    if (!map[dateStr]) map[dateStr] = [];
+    if (map[dateStr].indexOf(groupId) === -1) {
+      map[dateStr].push(groupId);
+    }
+  }
+  return map;
+}
+
+/**
+ * Persists grinding-complete markers for one or more connected batch groups
+ * without duplicating existing `(Date, Batch Group)` rows.
+ */
+function saveCompletedSets_(ss, entryDate, groupList, timestampIST) {
+  if (!entryDate || !Array.isArray(groupList) || groupList.length === 0) return;
+
+  var cleanGroups = [];
+  for (var i = 0; i < groupList.length; i++) {
+    var g = String(groupList[i] || '').trim().toUpperCase();
+    if (VALID_BATCH_GROUPS[g] && cleanGroups.indexOf(g) === -1) {
+      cleanGroups.push(g);
+    }
+  }
+  if (cleanGroups.length === 0) return;
+
+  var sheet = findSheet_(ss, [SET_STATUS_SHEET_NAME]);
+  if (!sheet) {
+    sheet = ss.insertSheet(SET_STATUS_SHEET_NAME);
+    sheet.appendRow(['Date', 'Batch Group', 'Completed', 'Timestamp IST']);
+  }
+
+  var values = sheet.getDataRange().getValues();
+  for (var k = 0; k < cleanGroups.length; k++) {
+    var targetGroup = cleanGroups[k];
+    var foundRow = -1;
+    for (var r = 1; r < values.length; r++) {
+      var existingDate = values[r][0] ? formatDateIST_(values[r][0]) : '';
+      var existingGroup = String(values[r][1] || '').trim().toUpperCase();
+      if (existingDate === entryDate && existingGroup === targetGroup) {
+        foundRow = r + 1;
+        break;
+      }
+    }
+    if (foundRow > 0) {
+      sheet.getRange(foundRow, 3, 1, 2).setValues([['Yes', timestampIST]]);
+    } else {
+      sheet.appendRow([entryDate, targetGroup, 'Yes', timestampIST]);
+    }
+  }
+}
+
 function readFormResponses_(sheet) {
   if (!sheet || sheet.getLastRow() < 2) {
     return { submissions: [], derivedStocks: {} };
   }
 
   var values = sheet.getDataRange().getValues();
+  var headerRow = values[0] || [];
+  var hasG1G2Schema =
+    headerRow.length >= 57 ||
+    headerRow.some(function (h) {
+      return String(h || '').toLowerCase().replace(/\s+/g, '').indexOf('g1&g2') !== -1;
+    });
+  var slotStarts = hasG1G2Schema ? [3, 14, 25, 36, 47] : [3, 13, 23, 33, 43];
+
   var grouped = {};
   var groupOrder = [];
   var runningClosing = {};
@@ -242,9 +357,7 @@ function readFormResponses_(sheet) {
     var entryDate = row[2] ? formatDateIST_(row[2]) : formatDateIST_(rawTs);
     var tsIST = formatTimestampIST_(rawTs);
 
-    // Check if row has at least one medicine
     var hasAnyMed = false;
-    var slotStarts = [3, 13, 23, 33, 43];
     for (var sCheck = 0; sCheck < slotStarts.length; sCheck++) {
       if (String(row[slotStarts[sCheck]] || '').trim()) {
         hasAnyMed = true;
@@ -289,21 +402,41 @@ function readFormResponses_(sheet) {
         b4b6: num_(row[base + 4]),
         b8b9: num_(row[base + 5]),
         b7b10: num_(row[base + 6]),
-        c1c2: num_(row[base + 7])
+        c1c2: num_(row[base + 7]),
+        g1g2: hasG1G2Schema ? num_(row[base + 8]) : 0
       };
       var totalBatchUsage = Math.round(
-        (batches.b1b3 + batches.b2b5 + batches.b4b6 + batches.b8b9 + batches.b7b10 + batches.c1c2) * 1000
+        (batches.b1b3 +
+          batches.b2b5 +
+          batches.b4b6 +
+          batches.b8b9 +
+          batches.b7b10 +
+          batches.c1c2 +
+          batches.g1g2) * 1000
       ) / 1000;
-      var fromGodown = num_(row[base + 8]);
+      var fromGodown = hasG1G2Schema ? num_(row[base + 9]) : num_(row[base + 8]);
       var closingStock = Math.round((effectiveOpening + fromGodown - totalBatchUsage) * 1000) / 1000;
       var uom = getUom_(medName, '');
+
+      var prevEntry = runningClosing[medKey];
+      var sameDate = prevEntry && prevEntry.lastUpdated === entryDate;
+      var combinedBatches = {
+        b1b3: num_((sameDate && prevEntry.batches ? prevEntry.batches.b1b3 : 0) + batches.b1b3),
+        b2b5: num_((sameDate && prevEntry.batches ? prevEntry.batches.b2b5 : 0) + batches.b2b5),
+        b4b6: num_((sameDate && prevEntry.batches ? prevEntry.batches.b4b6 : 0) + batches.b4b6),
+        b8b9: num_((sameDate && prevEntry.batches ? prevEntry.batches.b8b9 : 0) + batches.b8b9),
+        b7b10: num_((sameDate && prevEntry.batches ? prevEntry.batches.b7b10 : 0) + batches.b7b10),
+        c1c2: num_((sameDate && prevEntry.batches ? prevEntry.batches.c1c2 : 0) + batches.c1c2),
+        g1g2: num_((sameDate && prevEntry.batches ? prevEntry.batches.g1g2 : 0) + batches.g1g2)
+      };
 
       runningClosing[medKey] = {
         name: medName,
         uom: uom,
-        openingStock: effectiveOpening,
-        fromGodown: fromGodown,
-        batchUsage: totalBatchUsage,
+        openingStock: sameDate ? prevEntry.openingStock : effectiveOpening,
+        fromGodown: num_((sameDate ? prevEntry.fromGodown : 0) + fromGodown),
+        batches: combinedBatches,
+        batchUsage: num_((sameDate ? prevEntry.batchUsage : 0) + totalBatchUsage),
         closingStock: closingStock,
         lastUpdated: entryDate
       };
@@ -325,7 +458,6 @@ function readFormResponses_(sheet) {
     }
   }
 
-  // Build newest-first recent submissions (max 20)
   var submissions = [];
   for (var i = groupOrder.length - 1; i >= 0 && submissions.length < 20; i--) {
     var sub = grouped[groupOrder[i]];
@@ -339,12 +471,12 @@ function readFormResponses_(sheet) {
       var it = sub.items[j];
       lines.push(
         (j + 1) + '. *' + it.medicineName + '* (' + it.uom + ')',
-        '   Open: ' + it.effectiveOpening + ' | In: +' + it.fromGodown + ' | Used: -' + it.totalBatchUsage + ' | *Close: ' + it.closingStock + ' ' + it.uom + '*'
+        '   Open: ' + it.effectiveOpening + ' | Godown: ' + (it.fromGodown >= 0 ? '+' + it.fromGodown : it.fromGodown) + ' | Used: -' + it.totalBatchUsage + ' | *Close: ' + it.closingStock + ' ' + it.uom + '*'
       );
     }
     lines.push(
       '--------------------------------',
-      'Total From Godown: *+' + sub.totalFromGodown + '*',
+      'Godown Net: *' + (sub.totalFromGodown >= 0 ? '+' + sub.totalFromGodown : sub.totalFromGodown) + '*',
       'Total Batch Usage: *-' + sub.totalBatchUsage + '*'
     );
     sub.whatsappText = lines.join('\n');
@@ -357,9 +489,6 @@ function readFormResponses_(sheet) {
   };
 }
 
-/**
- * Reads latest stock closing balances, KPI totals, and recent submissions.
- */
 function buildStockPayload_() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var summarySheet = findSheet_(ss, WHATSAPP_SUMMARY_NAMES);
@@ -373,7 +502,6 @@ function buildStockPayload_() {
   var totalClosingStock = 0;
   var whatsappSummaryText = '';
 
-  // 1. Scan WhatsApp Summary for KPI key-value cells AND any summary table
   if (summarySheet && summarySheet.getLastRow() > 0) {
     var sValues = summarySheet.getDataRange().getValues();
     var scanRows = Math.min(sValues.length, 25);
@@ -401,12 +529,10 @@ function buildStockPayload_() {
     reportDate = readStocksFromTable_(summarySheet, stockMap, reportDate);
   }
 
-  // 2. Read Daily Log (overrides/updates with latest date per medicine)
   if (dailySheet) {
     reportDate = readStocksFromTable_(dailySheet, stockMap, reportDate);
   }
 
-  // 3. Read Form Responses for Recent Submissions + fallback stock derivation
   var formParsed = readFormResponses_(formSheet);
   var stockKeys = Object.keys(stockMap);
   var hasNonZeroFromSheets = stockKeys.some(function (k) {
@@ -427,27 +553,32 @@ function buildStockPayload_() {
 
   var stocks = Object.keys(stockMap).map(function (k) { return stockMap[k]; });
 
-  // Compute aggregate KPIs from stocks if summary cells weren't populated
+  var totalOpeningStock = 0;
   if (stocks.length > 0) {
+    totalOpeningStock = num_(stocks.reduce(function (acc, s) { return acc + s.openingStock; }, 0));
     var sumGodown = num_(stocks.reduce(function (acc, s) { return acc + s.fromGodown; }, 0));
     var sumUsage = num_(stocks.reduce(function (acc, s) { return acc + s.batchUsage; }, 0));
     var sumClose = num_(stocks.reduce(function (acc, s) { return acc + s.closingStock; }, 0));
-    if (totalFromGodown === 0 && sumGodown > 0) totalFromGodown = sumGodown;
+    if (totalFromGodown === 0 && sumGodown !== 0) totalFromGodown = sumGodown;
     if (totalBatchUsage === 0 && sumUsage > 0) totalBatchUsage = sumUsage;
     if (totalClosingStock === 0 && sumClose > 0) totalClosingStock = sumClose;
   }
+
+  var completedSetsByDate = readCompletedSetsByDate_(ss);
 
   return {
     ok: true,
     reportDate: reportDate,
     kpis: {
       reportDate: reportDate,
+      totalOpeningStock: totalOpeningStock,
       totalFromGodown: totalFromGodown,
       totalBatchUsage: totalBatchUsage,
       totalClosingStock: totalClosingStock
     },
     stocks: stocks,
     recentSubmissions: formParsed.submissions,
+    completedSetsByDate: completedSetsByDate,
     whatsappSummaryText: whatsappSummaryText
   };
 }
@@ -484,15 +615,73 @@ function doPost(e) {
       return jsonResponse_({ ok: false, error: 'Sheet "Form Responses" not found.' });
     }
 
-    // Pad or normalize every row to exact 52 columns (A..AZ)
-    var normalized = rows.map(function (r) {
-      var out = Array.isArray(r) ? r.slice(0, 52) : [];
-      while (out.length < 52) out.push('');
-      return out;
-    });
+    var headerRow = sheet.getLastRow() >= 1
+      ? sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getValues()[0]
+      : [];
+    var sheetHasG1G2 =
+      sheet.getLastRow() === 0 ||
+      headerRow.length >= 57 ||
+      headerRow.some(function (h) {
+        return String(h || '').toLowerCase().replace(/\s+/g, '').indexOf('g1&g2') !== -1;
+      });
+
+    var colCount = sheetHasG1G2 ? 57 : 52;
+    var g1g2Indices = [11, 22, 33, 44, 55];
+
+    var normalized = [];
+    for (var ri = 0; ri < rows.length; ri++) {
+      var rawRow = Array.isArray(rows[ri]) ? rows[ri].slice() : [];
+      if (sheetHasG1G2) {
+        var out57 = rawRow.slice(0, 57);
+        while (out57.length < 57) out57.push('');
+        normalized.push(out57);
+      } else if (rawRow.length >= 57) {
+        for (var gi = 0; gi < g1g2Indices.length; gi++) {
+          if (num_(rawRow[g1g2Indices[gi]]) > 0) {
+            return jsonResponse_({
+              ok: false,
+              error:
+                'Your "Form Responses" sheet does not have G1&G2 (1)-(5) columns yet. Insert G1&G2 after C1&C2 in each of the 5 medicine slots before logging G1&G2 usage.'
+            });
+          }
+        }
+        var out52 = rawRow.slice(0, 3);
+        var starts57 = [3, 14, 25, 36, 47];
+        for (var si = 0; si < starts57.length; si++) {
+          var b = starts57[si];
+          out52.push(
+            rawRow[b],
+            rawRow[b + 1],
+            rawRow[b + 2],
+            rawRow[b + 3],
+            rawRow[b + 4],
+            rawRow[b + 5],
+            rawRow[b + 6],
+            rawRow[b + 7],
+            rawRow[b + 9]
+          );
+          if (si < 4) {
+            out52.push(rawRow[b + 10]);
+          }
+        }
+        while (out52.length < 52) out52.push('');
+        normalized.push(out52);
+      } else {
+        var legacy = rawRow.slice(0, 52);
+        while (legacy.length < 52) legacy.push('');
+        normalized.push(legacy);
+      }
+    }
 
     var startRow = sheet.getLastRow() + 1;
-    sheet.getRange(startRow, 1, normalized.length, 52).setValues(normalized);
+    sheet.getRange(startRow, 1, normalized.length, colCount).setValues(normalized);
+
+    if (body.markGrindingComplete && Array.isArray(body.completedSets) && body.completedSets.length > 0) {
+      var ts = body.timestampIST || Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd HH:mm:ss');
+      var entryDate = body.entryDate || Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd');
+      saveCompletedSets_(ss, entryDate, body.completedSets, ts);
+    }
+
     SpreadsheetApp.flush();
 
     var refreshed = buildStockPayload_();

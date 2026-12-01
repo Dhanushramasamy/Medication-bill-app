@@ -5,7 +5,9 @@ import {
   getMedicineUom,
 } from '../data/medicines.ts';
 import {
+  VALID_BATCH_GROUPS,
   buildSheetRows,
+  createEmptyBatchUsage,
   formatLiveStockWhatsApp,
   formatSubmissionWhatsApp,
   getISTDateString,
@@ -14,6 +16,8 @@ import {
   sumBatches,
 } from '../lib/sheetSchema.ts';
 import type {
+  BatchGroupLabel,
+  BatchUsage,
   EntryType,
   MedicineStockItem,
   MedicineSubmissionItem,
@@ -27,6 +31,7 @@ interface DemoLedgerState {
   reportDate: string;
   stocks: Map<string, MedicineStockItem>;
   recentSubmissions: SubmissionRecord[];
+  completedSetsByDate: Record<string, BatchGroupLabel[]>;
 }
 
 function createInitialDemoLedger(): DemoLedgerState {
@@ -40,6 +45,7 @@ function createInitialDemoLedger(): DemoLedgerState {
       uom: med.uom,
       openingStock: base,
       fromGodown: 0,
+      batches: createEmptyBatchUsage(),
       batchUsage: 0,
       closingStock: base,
       lastUpdated: base > 0 ? openingDate : undefined,
@@ -53,7 +59,7 @@ function createInitialDemoLedger(): DemoLedgerState {
       expectedOpening: 0,
       openingOverride: item.openingStock,
       effectiveOpening: item.openingStock,
-      batches: { b1b3: 0, b2b5: 0, b4b6: 0, b8b9: 0, b7b10: 0, c1c2: 0 },
+      batches: createEmptyBatchUsage(),
       totalBatchUsage: 0,
       fromGodown: 0,
       closingStock: item.openingStock,
@@ -76,16 +82,58 @@ function createInitialDemoLedger(): DemoLedgerState {
     reportDate: openingDate,
     stocks,
     recentSubmissions: [openingSub],
+    completedSetsByDate: {},
   };
 }
 
 const demoLedger: DemoLedgerState = createInitialDemoLedger();
+
+function normalizeBatchGroupList(raw: unknown): BatchGroupLabel[] {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(
+    new Set(
+      raw
+        .map((v) => String(v || '').trim().toUpperCase() as BatchGroupLabel)
+        .filter((v) => VALID_BATCH_GROUPS.has(v))
+    )
+  );
+}
+
+function sanitizeCompletedSetsMap(
+  raw: unknown
+): Record<string, BatchGroupLabel[]> {
+  const out: Record<string, BatchGroupLabel[]> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [dateKey, list] of Object.entries(raw as Record<string, unknown>)) {
+    const clean = normalizeBatchGroupList(list);
+    if (clean.length > 0) {
+      out[dateKey] = clean;
+    }
+  }
+  return out;
+}
+
+function recordCompletedSets(
+  map: Record<string, BatchGroupLabel[]>,
+  date: string,
+  groups: BatchGroupLabel[]
+): Record<string, BatchGroupLabel[]> {
+  if (groups.length === 0) return { ...map };
+  const merged = Array.from(new Set([...(map[date] ?? []), ...groups]));
+  return {
+    ...map,
+    [date]: merged,
+  };
+}
 
 function buildDemoSummaryResponse(): StockSummaryResponse {
   const stocks = Array.from(demoLedger.stocks.values()).sort((a, b) =>
     a.name.localeCompare(b.name)
   );
 
+  const totalOpeningStock = roundQty(
+    stocks.reduce((acc, s) => acc + s.openingStock, 0)
+  );
   const totalFromGodown = roundQty(
     stocks.reduce((acc, s) => acc + s.fromGodown, 0)
   );
@@ -101,6 +149,7 @@ function buildDemoSummaryResponse(): StockSummaryResponse {
     source: 'demo_ledger',
     kpis: {
       reportDate: demoLedger.reportDate,
+      totalOpeningStock,
       totalFromGodown,
       totalBatchUsage,
       totalClosingStock,
@@ -108,11 +157,73 @@ function buildDemoSummaryResponse(): StockSummaryResponse {
     },
     stocks,
     recentSubmissions: demoLedger.recentSubmissions,
+    completedSetsByDate: { ...demoLedger.completedSetsByDate },
     whatsappSummaryText: '',
   };
 
   response.whatsappSummaryText = formatLiveStockWhatsApp(response);
   return response;
+}
+
+function normalizeBatches(raw: unknown): BatchUsage {
+  const b = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  return {
+    b1b3: roundQty(Number(b.b1b3 ?? 0) || 0),
+    b2b5: roundQty(Number(b.b2b5 ?? 0) || 0),
+    b4b6: roundQty(Number(b.b4b6 ?? 0) || 0),
+    b8b9: roundQty(Number(b.b8b9 ?? 0) || 0),
+    b7b10: roundQty(Number(b.b7b10 ?? 0) || 0),
+    c1c2: roundQty(Number(b.c1c2 ?? 0) || 0),
+    g1g2: roundQty(Number(b.g1g2 ?? 0) || 0),
+  };
+}
+
+function addBatchUsage(a: BatchUsage, b: BatchUsage): BatchUsage {
+  return {
+    b1b3: roundQty(a.b1b3 + b.b1b3),
+    b2b5: roundQty(a.b2b5 + b.b2b5),
+    b4b6: roundQty(a.b4b6 + b.b4b6),
+    b8b9: roundQty(a.b8b9 + b.b8b9),
+    b7b10: roundQty(a.b7b10 + b.b7b10),
+    c1c2: roundQty(a.c1c2 + b.c1c2),
+    g1g2: roundQty(a.g1g2 + b.g1g2),
+  };
+}
+
+function enrichStocksWithSubmissionBatches(
+  stocks: MedicineStockItem[],
+  recentSubmissions: SubmissionRecord[],
+  reportDate: string
+): MedicineStockItem[] {
+  const hasRemoteBatches = stocks.some(
+    (s) => s.batches && sumBatches(s.batches) > 0
+  );
+  if (hasRemoteBatches || recentSubmissions.length === 0) {
+    return stocks;
+  }
+
+  const byMed = new Map<string, BatchUsage>();
+  for (const sub of recentSubmissions) {
+    if (sub.entryDate !== reportDate) continue;
+    for (const item of sub.items || []) {
+      const key = item.medicineName.trim().toLowerCase();
+      const prev = byMed.get(key) ?? createEmptyBatchUsage();
+      byMed.set(key, addBatchUsage(prev, normalizeBatches(item.batches)));
+    }
+  }
+
+  if (byMed.size === 0) return stocks;
+
+  return stocks.map((s) => {
+    const agg = byMed.get(s.name.toLowerCase());
+    if (!agg) return s;
+    const aggSum = sumBatches(agg);
+    return {
+      ...s,
+      batches: agg,
+      batchUsage: s.batchUsage > 0 ? s.batchUsage : aggSum,
+    };
+  });
 }
 
 function mergeRemoteStocksWithMaster(
@@ -126,6 +237,7 @@ function mergeRemoteStocksWithMaster(
       uom: med.uom,
       openingStock: 0,
       fromGodown: 0,
+      batches: createEmptyBatchUsage(),
       batchUsage: 0,
       closingStock: 0,
     });
@@ -141,15 +253,22 @@ function mergeRemoteStocksWithMaster(
         raw.uom === 'lit' || raw.uom === 'kg'
           ? raw.uom
           : existing?.uom ?? getMedicineUom(cleanName);
+      const batches = normalizeBatches(raw.batches);
+      const batchSum = sumBatches(batches);
+      const rawUsage = roundQty(Number(raw.batchUsage ?? 0) || 0);
 
       byName.set(key, {
         name: existing?.name ?? cleanName,
         uom,
-        openingStock: roundQty(Number(raw.openingStock ?? raw.closingStock ?? 0) || 0),
+        openingStock: roundQty(
+          Number(raw.openingStock ?? raw.closingStock ?? 0) || 0
+        ),
         fromGodown: roundQty(Number(raw.fromGodown ?? 0) || 0),
-        batchUsage: roundQty(Number(raw.batchUsage ?? 0) || 0),
+        batches,
+        batchUsage: rawUsage > 0 ? rawUsage : batchSum,
         closingStock: roundQty(Number(raw.closingStock ?? 0) || 0),
-        lastUpdated: typeof raw.lastUpdated === 'string' ? raw.lastUpdated : undefined,
+        lastUpdated:
+          typeof raw.lastUpdated === 'string' ? raw.lastUpdated : undefined,
       });
     }
   }
@@ -191,6 +310,7 @@ export async function fetchStockSummary(): Promise<StockSummaryResponse> {
     kpis?: Partial<StockSummaryResponse['kpis']>;
     stocks?: Array<Partial<MedicineStockItem>>;
     recentSubmissions?: SubmissionRecord[];
+    completedSetsByDate?: Record<string, BatchGroupLabel[]>;
     whatsappSummaryText?: string;
   };
 
@@ -198,17 +318,35 @@ export async function fetchStockSummary(): Promise<StockSummaryResponse> {
     throw new Error(data.error || 'Apps Script rejected stock request');
   }
 
-  const stocks = mergeRemoteStocksWithMaster(data.stocks);
-  const sumGodown = roundQty(stocks.reduce((acc, item) => acc + item.fromGodown, 0));
-  const sumUsage = roundQty(stocks.reduce((acc, item) => acc + item.batchUsage, 0));
-  const sumClosing = roundQty(stocks.reduce((acc, item) => acc + item.closingStock, 0));
+  const reportDate =
+    data.kpis?.reportDate || data.reportDate || getISTDateString(0);
+  const recentSubmissions = Array.isArray(data.recentSubmissions)
+    ? data.recentSubmissions
+    : [];
+  const stocks = enrichStocksWithSubmissionBatches(
+    mergeRemoteStocksWithMaster(data.stocks),
+    recentSubmissions,
+    reportDate
+  );
 
-  const totalFromGodown = roundQty(
-    data.kpis?.totalFromGodown || sumGodown
+  const sumOpening = roundQty(
+    stocks.reduce((acc, item) => acc + item.openingStock, 0)
   );
-  const totalBatchUsage = roundQty(
-    data.kpis?.totalBatchUsage || sumUsage
+  const sumGodown = roundQty(
+    stocks.reduce((acc, item) => acc + item.fromGodown, 0)
   );
+  const sumUsage = roundQty(
+    stocks.reduce((acc, item) => acc + item.batchUsage, 0)
+  );
+  const sumClosing = roundQty(
+    stocks.reduce((acc, item) => acc + item.closingStock, 0)
+  );
+
+  const totalOpeningStock = roundQty(
+    data.kpis?.totalOpeningStock || sumOpening
+  );
+  const totalFromGodown = roundQty(data.kpis?.totalFromGodown || sumGodown);
+  const totalBatchUsage = roundQty(data.kpis?.totalBatchUsage || sumUsage);
   const totalClosingStock = roundQty(
     data.kpis?.totalClosingStock || sumClosing
   );
@@ -216,21 +354,22 @@ export async function fetchStockSummary(): Promise<StockSummaryResponse> {
   const summary: StockSummaryResponse = {
     source: 'google_sheets',
     kpis: {
-      reportDate: data.kpis?.reportDate || data.reportDate || getISTDateString(0),
+      reportDate,
+      totalOpeningStock,
       totalFromGodown,
       totalBatchUsage,
       totalClosingStock,
       activeMedicineCount: stocks.filter((s) => s.closingStock > 0).length,
     },
     stocks,
-    recentSubmissions: Array.isArray(data.recentSubmissions)
-      ? data.recentSubmissions
-      : [],
+    recentSubmissions,
+    completedSetsByDate: sanitizeCompletedSetsMap(data.completedSetsByDate),
     whatsappSummaryText: '',
   };
 
   summary.whatsappSummaryText =
-    typeof data.whatsappSummaryText === 'string' && data.whatsappSummaryText.trim()
+    typeof data.whatsappSummaryText === 'string' &&
+    data.whatsappSummaryText.trim()
       ? data.whatsappSummaryText
       : formatLiveStockWhatsApp(summary);
 
@@ -263,6 +402,16 @@ export function validateSubmitPayload(body: unknown): SubmitPayload {
     throw new Error('At least one medicine item is required.');
   }
 
+  const completedSets = normalizeBatchGroupList(raw.completedSets);
+  const markGrindingComplete = Boolean(
+    raw.markGrindingComplete && completedSets.length > 0
+  );
+
+  const transferDirection =
+    raw.transferDirection === 'in' || raw.transferDirection === 'out'
+      ? raw.transferDirection
+      : undefined;
+
   const sanitizedItems: SubmitPayload['items'] = raw.items.map((entry, idx) => {
     if (!entry || typeof entry !== 'object') {
       throw new Error(`Invalid medicine entry at position ${idx + 1}.`);
@@ -282,9 +431,18 @@ export function validateSubmitPayload(body: unknown): SubmitPayload {
       }
       return roundQty(n);
     };
+    const toSignedFinite = (v: unknown) => {
+      const n = Number(v ?? 0);
+      if (!Number.isFinite(n)) {
+        throw new Error(`Invalid godown quantity on ${medicineName}.`);
+      }
+      return roundQty(n);
+    };
 
     const openingOverride =
-      item.openingOverride === null || item.openingOverride === undefined || item.openingOverride === ''
+      item.openingOverride === null ||
+      item.openingOverride === undefined ||
+      item.openingOverride === ''
         ? null
         : toNonNeg(item.openingOverride);
 
@@ -298,14 +456,18 @@ export function validateSubmitPayload(body: unknown): SubmitPayload {
         b8b9: toNonNeg(rawBatches.b8b9),
         b7b10: toNonNeg(rawBatches.b7b10),
         c1c2: toNonNeg(rawBatches.c1c2),
+        g1g2: toNonNeg(rawBatches.g1g2),
       },
-      fromGodown: toNonNeg(item.fromGodown),
+      fromGodown: toSignedFinite(item.fromGodown),
     };
   });
 
   return {
     entryType,
     entryDate,
+    completedSets: completedSets.length > 0 ? completedSets : undefined,
+    markGrindingComplete,
+    transferDirection,
     items: sanitizedItems,
   };
 }
@@ -321,11 +483,15 @@ export async function submitInventoryEntries(
   const currentByName = new Map(
     currentSummary.stocks.map((s) => [s.name.toLowerCase(), s])
   );
+  const runningClosingByName = new Map<string, number>(
+    currentSummary.stocks.map((s) => [s.name.toLowerCase(), s.closingStock])
+  );
 
   const computedItems: MedicineSubmissionItem[] = payload.items.map((item) => {
-    const current = currentByName.get(item.medicineName.toLowerCase());
+    const key = item.medicineName.toLowerCase();
+    const current = currentByName.get(key);
     const uom = current?.uom ?? getMedicineUom(item.medicineName);
-    const expectedOpening = current?.closingStock ?? 0;
+    const expectedOpening = runningClosingByName.get(key) ?? 0;
     const effectiveOpening =
       item.openingOverride !== null ? item.openingOverride : expectedOpening;
     const totalBatchUsage = sumBatches(item.batches);
@@ -338,6 +504,8 @@ export async function submitInventoryEntries(
         `Closing stock cannot be negative for ${item.medicineName} (${closingStock} ${uom}).`
       );
     }
+
+    runningClosingByName.set(key, closingStock);
 
     return {
       medicineName: current?.name ?? item.medicineName,
@@ -359,12 +527,19 @@ export async function submitInventoryEntries(
     computedItems.reduce((sum, i) => sum + i.totalBatchUsage, 0)
   );
 
+  const markedGroups =
+    payload.markGrindingComplete && payload.completedSets
+      ? payload.completedSets
+      : undefined;
+
   const submission: SubmissionRecord = {
     id: `sub-${Date.now()}`,
     timestampIST,
     entryType: payload.entryType,
     entryDate: payload.entryDate,
     rowsAppended: sheetRows.length,
+    completedSets: markedGroups,
+    transferDirection: payload.transferDirection,
     items: computedItems,
     totalFromGodown,
     totalBatchUsage,
@@ -378,15 +553,28 @@ export async function submitInventoryEntries(
     demoLedger.reportDate = payload.entryDate;
     for (const item of computedItems) {
       const prev = demoLedger.stocks.get(item.medicineName);
+      const sameDay = prev?.lastUpdated === payload.entryDate;
+      const prevBatches =
+        sameDay && prev?.batches ? prev.batches : createEmptyBatchUsage();
+      const nextBatches = addBatchUsage(prevBatches, item.batches);
+
       demoLedger.stocks.set(item.medicineName, {
         name: item.medicineName,
         uom: item.uom,
-        openingStock: item.effectiveOpening,
-        fromGodown: roundQty((prev?.fromGodown ?? 0) + item.fromGodown),
-        batchUsage: roundQty((prev?.batchUsage ?? 0) + item.totalBatchUsage),
+        openingStock: sameDay ? prev?.openingStock ?? item.effectiveOpening : item.effectiveOpening,
+        fromGodown: roundQty((sameDay ? prev?.fromGodown ?? 0 : 0) + item.fromGodown),
+        batches: nextBatches,
+        batchUsage: sumBatches(nextBatches),
         closingStock: item.closingStock,
         lastUpdated: payload.entryDate,
       });
+    }
+    if (markedGroups && markedGroups.length > 0) {
+      demoLedger.completedSetsByDate = recordCompletedSets(
+        demoLedger.completedSetsByDate,
+        payload.entryDate,
+        markedGroups
+      );
     }
     demoLedger.recentSubmissions = [
       submission,
@@ -410,6 +598,8 @@ export async function submitInventoryEntries(
       entryType: payload.entryType,
       entryDate: payload.entryDate,
       timestampIST,
+      completedSets: markedGroups ?? [],
+      markGrindingComplete: Boolean(markedGroups && markedGroups.length > 0),
       rows: sheetRows,
     }),
   });
@@ -425,6 +615,7 @@ export async function submitInventoryEntries(
     kpis?: Partial<StockSummaryResponse['kpis']>;
     stocks?: Array<Partial<MedicineStockItem>>;
     recentSubmissions?: SubmissionRecord[];
+    completedSetsByDate?: Record<string, BatchGroupLabel[]>;
     whatsappSummaryText?: string;
   };
 
@@ -434,7 +625,21 @@ export async function submitInventoryEntries(
 
   let updatedStock: StockSummaryResponse;
   if (remoteData.stocks) {
-    const mergedStocks = mergeRemoteStocksWithMaster(remoteData.stocks);
+    const reportDate =
+      remoteData.kpis?.reportDate ||
+      remoteData.reportDate ||
+      payload.entryDate;
+    const recentSubmissions = Array.isArray(remoteData.recentSubmissions)
+      ? remoteData.recentSubmissions
+      : [submission];
+    const mergedStocks = enrichStocksWithSubmissionBatches(
+      mergeRemoteStocksWithMaster(remoteData.stocks),
+      recentSubmissions,
+      reportDate
+    );
+    const sumOpening = roundQty(
+      mergedStocks.reduce((acc, s) => acc + s.openingStock, 0)
+    );
     const sumGodown = roundQty(
       mergedStocks.reduce((acc, s) => acc + s.fromGodown, 0)
     );
@@ -446,10 +651,10 @@ export async function submitInventoryEntries(
     );
 
     const kpis = {
-      reportDate:
-        remoteData.kpis?.reportDate ||
-        remoteData.reportDate ||
-        payload.entryDate,
+      reportDate,
+      totalOpeningStock: roundQty(
+        remoteData.kpis?.totalOpeningStock || sumOpening
+      ),
       totalFromGodown: roundQty(
         remoteData.kpis?.totalFromGodown || sumGodown || totalFromGodown
       ),
@@ -462,15 +667,23 @@ export async function submitInventoryEntries(
       activeMedicineCount: mergedStocks.filter((s) => s.closingStock > 0).length,
     };
 
-    const recentSubmissions = Array.isArray(remoteData.recentSubmissions)
-      ? remoteData.recentSubmissions
-      : [submission];
+    let completedSetsByDate = sanitizeCompletedSetsMap(
+      remoteData.completedSetsByDate
+    );
+    if (markedGroups && markedGroups.length > 0) {
+      completedSetsByDate = recordCompletedSets(
+        completedSetsByDate,
+        payload.entryDate,
+        markedGroups
+      );
+    }
 
     updatedStock = {
       source: 'google_sheets',
       kpis,
       stocks: mergedStocks,
       recentSubmissions,
+      completedSetsByDate,
       whatsappSummaryText: '',
     };
     updatedStock.whatsappSummaryText =
@@ -480,6 +693,13 @@ export async function submitInventoryEntries(
         : formatLiveStockWhatsApp(updatedStock);
   } else {
     updatedStock = await fetchStockSummary();
+    if (markedGroups && markedGroups.length > 0) {
+      updatedStock.completedSetsByDate = recordCompletedSets(
+        updatedStock.completedSetsByDate,
+        payload.entryDate,
+        markedGroups
+      );
+    }
   }
 
   return {

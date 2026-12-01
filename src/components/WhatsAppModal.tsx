@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Copy,
   Download,
+  ExternalLink,
   Loader2,
   Share2,
   X,
@@ -47,16 +48,14 @@ export function WhatsAppModal({
   const [rendering, setRendering] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [shareStatus, setShareStatus] = useState<string | null>(null);
-  const [copiedImage, setCopiedImage] = useState(false);
-  const [showTextFallback, setShowTextFallback] = useState(false);
+  const [showTextPreview, setShowTextPreview] = useState(false);
   const [copiedText, setCopiedText] = useState(false);
 
   useEffect(() => {
     if (!open) {
       setShareStatus(null);
-      setCopiedImage(false);
       setCopiedText(false);
-      setShowTextFallback(false);
+      setShowTextPreview(false);
       return;
     }
 
@@ -104,6 +103,11 @@ export function WhatsAppModal({
 
   if (!open) return null;
 
+  const effectiveDate =
+    mode === 'post_submit' && submission
+      ? submission.entryDate
+      : kpis?.reportDate || reportDate;
+
   const messageText =
     mode === 'post_submit' && submission
       ? submission.whatsappText
@@ -120,7 +124,7 @@ export function WhatsAppModal({
     window.setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
 
-  async function handleShareImage() {
+  async function handleShareReportImage() {
     if (!imageResult) return;
     setShareStatus(null);
 
@@ -140,14 +144,9 @@ export function WhatsAppModal({
       try {
         await nav.share({
           files: [pngFile],
-          title: 'NSR Poultry Farm — Medicine Mill Summary',
-          text: `NSR Poultry Farm — Medicine Mill (${formatDisplayDate(
-            mode === 'post_submit' && submission
-              ? submission.entryDate
-              : kpis?.reportDate || reportDate
-          )})`,
+          title: 'Medicine Mill Daily Report',
         });
-        setShareStatus('Shared image via device share sheet.');
+        setShareStatus('Report image shared via device share sheet.');
         return;
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') {
@@ -156,7 +155,7 @@ export function WhatsAppModal({
       }
     }
 
-    // Desktop browser fallback: copy image to clipboard AND download PNG so user can paste directly into WhatsApp Web
+    // Desktop fallback: download PNG automatically (and copy to clipboard if allowed)
     let copiedToClip = false;
     try {
       if (
@@ -168,8 +167,6 @@ export function WhatsAppModal({
           new ClipboardItem({ 'image/png': imageResult.blob }),
         ]);
         copiedToClip = true;
-        setCopiedImage(true);
-        window.setTimeout(() => setCopiedImage(false), 3000);
       }
     } catch {
       copiedToClip = false;
@@ -178,33 +175,15 @@ export function WhatsAppModal({
     triggerDownload(imageResult);
     setShareStatus(
       copiedToClip
-        ? 'Image copied & downloaded — open WhatsApp and paste (Ctrl+V / Cmd+V) or attach the PNG.'
-        : 'PNG report downloaded — attach it directly in WhatsApp.'
+        ? `Saved ${imageResult.fileName} and copied to clipboard — paste or attach directly in WhatsApp.`
+        : `Saved ${imageResult.fileName} — attach it directly in WhatsApp.`
     );
   }
 
-  async function handleCopyImage() {
+  function handleDownloadPng() {
     if (!imageResult) return;
-    setShareStatus(null);
-    try {
-      if (
-        typeof ClipboardItem !== 'undefined' &&
-        navigator.clipboard &&
-        typeof navigator.clipboard.write === 'function'
-      ) {
-        await navigator.clipboard.write([
-          new ClipboardItem({ 'image/png': imageResult.blob }),
-        ]);
-        setCopiedImage(true);
-        setShareStatus('Image copied — paste directly into any WhatsApp chat.');
-        window.setTimeout(() => setCopiedImage(false), 2500);
-        return;
-      }
-    } catch {
-      // Fall through to download
-    }
     triggerDownload(imageResult);
-    setShareStatus('Clipboard image copy not supported here — PNG downloaded instead.');
+    setShareStatus(`Downloaded ${imageResult.fileName}`);
   }
 
   async function handleCopyText() {
@@ -234,7 +213,7 @@ export function WhatsAppModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full sm:max-w-2xl max-h-[92vh] bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full sm:max-w-4xl max-h-[94vh] bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden">
         {/* Mobile grab handle */}
         <div className="sm:hidden pt-3 pb-1 flex justify-center">
           <div className="w-10 h-1.5 rounded-full bg-slate-300" />
@@ -255,19 +234,20 @@ export function WhatsAppModal({
                 className="text-base sm:text-lg font-bold text-slate-950"
               >
                 {mode === 'post_submit'
-                  ? 'Entry Saved — Share Image on WhatsApp'
-                  : 'WhatsApp Stock Summary Image'}
+                  ? 'Entry Saved — WhatsApp Daily Report'
+                  : 'WhatsApp Summary — Share Report as Image'}
               </h2>
               <p className="text-xs text-slate-600 mt-0.5">
+                Report Date:{' '}
+                <span className="font-mono font-semibold text-slate-900">
+                  {effectiveDate}
+                </span>{' '}
+                ({formatDisplayDate(effectiveDate)})
                 {mode === 'post_submit' && submission
-                  ? `${formatDisplayDate(submission.entryDate)} · ${submission.items.length} ${
+                  ? ` · ${submission.items.length} ${
                       submission.items.length === 1 ? 'medicine' : 'medicines'
-                    } · ${submission.rowsAppended} Form Responses ${
-                      submission.rowsAppended === 1 ? 'row' : 'rows'
                     }`
-                  : `Report Date: ${formatDisplayDate(
-                      kpis?.reportDate || reportDate
-                    )} · High-resolution PNG ready for WhatsApp`}
+                  : ''}
               </p>
             </div>
           </div>
@@ -282,19 +262,44 @@ export function WhatsAppModal({
           </button>
         </div>
 
-        {/* Scrollable Content: High-Res Image Preview */}
-        <div className="p-4 sm:p-5 overflow-y-auto space-y-4 bg-slate-50/70">
+        {/* Top Primary Image Share & Download Bar */}
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-white space-y-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              disabled={!imageResult || rendering}
+              onClick={() => void handleShareReportImage()}
+              className="w-full min-h-[50px] px-4 rounded-xl bg-[#15803D] hover:bg-[#166534] active:scale-[0.99] disabled:bg-slate-200 disabled:text-slate-500 text-white text-sm sm:text-base font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer disabled:cursor-not-allowed"
+            >
+              <Share2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Share Report Image (WhatsApp)</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!imageResult || rendering}
+              onClick={handleDownloadPng}
+              className="w-full min-h-[50px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 active:scale-[0.99] disabled:opacity-50 text-slate-900 text-sm sm:text-base font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer disabled:cursor-not-allowed"
+            >
+              <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Download Image (PNG)</span>
+            </button>
+          </div>
+
           {shareStatus && (
-            <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs font-semibold text-emerald-900">
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2 text-xs font-semibold text-emerald-900">
               {shareStatus}
             </div>
           )}
+        </div>
 
+        {/* Scrollable Content: High-Res PNG Preview + Secondary Text Option */}
+        <div className="p-4 sm:p-5 pb-safe overflow-y-auto space-y-5 bg-slate-50/70">
           {rendering ? (
             <div className="py-16 flex flex-col items-center justify-center gap-2.5 text-slate-600">
               <Loader2 className="w-6 h-6 animate-spin text-[#15803D]" />
               <span className="text-xs font-semibold">
-                Generating WhatsApp report image...
+                Generating high-resolution report card PNG...
               </span>
             </div>
           ) : renderError ? (
@@ -302,96 +307,89 @@ export function WhatsAppModal({
               {renderError}
             </div>
           ) : imageResult ? (
-            <div className="rounded-xl overflow-hidden border border-slate-200 bg-white shadow-sm">
-              <img
-                src={imageResult.dataUrl}
-                alt="NSR Poultry Farm Medicine Mill Stock Summary Report"
-                className="w-full h-auto block"
-              />
+            <div className="space-y-2">
+              <div className="rounded-xl overflow-hidden border border-slate-200 bg-white shadow-sm">
+                <img
+                  src={imageResult.dataUrl}
+                  alt="NSR Poultry Farm Medicine Mill Daily Report Card"
+                  className="w-full h-auto block"
+                />
+              </div>
+              <p className="text-[11px] text-slate-500 text-center">
+                2× Retina PNG ({imageResult.fileName}) · Ready for WhatsApp
+                without clipping
+              </p>
             </div>
           ) : null}
 
-          {/* Optional collapsible text copy fallback */}
-          <div className="border-t border-slate-200 pt-3">
-            <button
-              type="button"
-              onClick={() => setShowTextFallback((v) => !v)}
-              className="w-full min-h-[38px] flex items-center justify-between text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
-            >
-              <span>Text version (optional fallback)</span>
-              <ChevronDown
-                className={`w-4 h-4 transition-transform ${
-                  showTextFallback ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
-            {showTextFallback && (
-              <div className="mt-2 space-y-2">
-                <pre className="w-full p-3 rounded-xl bg-white border border-slate-200 font-mono text-xs leading-relaxed text-slate-800 whitespace-pre-wrap break-words max-h-48 overflow-y-auto">
+          {/* Secondary Option: Formatted WhatsApp Text Copy / Share */}
+          <section className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Formatted WhatsApp Text (Secondary)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Copy or open directly as a text message if preferred.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyText()}
+                className="min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs sm:text-sm font-semibold text-slate-900 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {copiedText ? (
+                  <>
+                    <Check
+                      className="w-4 h-4 text-[#15803D]"
+                      aria-hidden="true"
+                    />
+                    <span className="text-[#15803D]">Text Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-4 h-4" aria-hidden="true" />
+                    <span>Copy Text</span>
+                  </>
+                )}
+              </button>
+
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(messageText)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs sm:text-sm font-semibold text-slate-900 inline-flex items-center justify-center gap-1.5"
+              >
+                <ExternalLink className="w-4 h-4" aria-hidden="true" />
+                <span>Share Text</span>
+              </a>
+            </div>
+
+            <div className="pt-1 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowTextPreview((v) => !v)}
+                className="w-full min-h-[36px] flex items-center justify-between text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                <span>
+                  {showTextPreview ? 'Hide text preview' : 'Preview text message'}
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 transition-transform ${
+                    showTextPreview ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+              {showTextPreview && (
+                <pre className="mt-2 w-full p-3 rounded-xl bg-slate-50 border border-slate-200 font-mono text-xs leading-relaxed text-slate-800 whitespace-pre-wrap break-words max-h-52 overflow-y-auto">
                   {messageText}
                 </pre>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyText()}
-                  className="min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  {copiedText ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-[#15803D]" />
-                      <span className="text-[#15803D]">Text Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Copy Plain Text</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Footer Image Share Actions */}
-        <div className="px-5 py-4 pb-safe border-t border-slate-200 bg-white flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-          <button
-            type="button"
-            disabled={!imageResult}
-            onClick={() => void handleShareImage()}
-            className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#15803D] hover:bg-[#166534] disabled:bg-slate-200 disabled:text-slate-500 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed"
-          >
-            <Share2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Share Image on WhatsApp</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={!imageResult}
-            onClick={() => void handleCopyImage()}
-            className="min-h-[46px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-sm font-semibold text-slate-900 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-          >
-            {copiedImage ? (
-              <>
-                <Check className="w-4 h-4 text-[#15803D]" aria-hidden="true" />
-                <span className="text-[#15803D]">Copied PNG</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-4 h-4" aria-hidden="true" />
-                <span>Copy Image</span>
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            disabled={!imageResult}
-            onClick={() => imageResult && triggerDownload(imageResult)}
-            className="min-h-[46px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-sm font-semibold text-slate-900 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-          >
-            <Download className="w-4 h-4" aria-hidden="true" />
-            <span>Save PNG</span>
-          </button>
+              )}
+            </div>
+          </section>
         </div>
       </div>
     </div>
