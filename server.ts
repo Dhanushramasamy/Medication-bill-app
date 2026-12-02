@@ -1,4 +1,8 @@
-import 'dotenv/config';
+import { config as loadEnv } from 'dotenv';
+
+// Load the local settings used by Vite and keep .env as a fallback.
+loadEnv({ path: '.env.local' });
+loadEnv();
 import express from 'express';
 import http from 'http';
 import path from 'path';

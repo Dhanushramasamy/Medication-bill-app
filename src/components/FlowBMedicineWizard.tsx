@@ -42,6 +42,7 @@ interface FlowBMedicineWizardProps {
   onUpdateCurrentBatch: (key: BatchKey, value: string) => void;
   onQueueAndAddAnother: () => void;
   onRemoveQueued: (id: string) => void;
+  onEditQueued: (id: string) => void;
   onGoToReviewWithQueued: () => void;
   onNext: () => void;
   onConfirmSave: () => void;
@@ -61,6 +62,7 @@ export function FlowBMedicineWizard({
   onUpdateCurrentBatch,
   onQueueAndAddAnother,
   onRemoveQueued,
+  onEditQueued,
   onGoToReviewWithQueued,
   onNext,
   onConfirmSave,
@@ -484,6 +486,7 @@ export function FlowBMedicineWizard({
                   <Trash2 className="w-4 h-4" />
                 </button>
               )}
+              <button type="button" onClick={() => onEditQueued(item.id)} className="min-h-[40px] px-2.5 rounded-lg text-xs font-bold text-[#166534] bg-emerald-50 border border-emerald-200 cursor-pointer">Change</button>
             </div>
           </div>
         ))}

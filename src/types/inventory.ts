@@ -82,10 +82,12 @@ export interface SubmissionRecord {
   totalFromGodown: number;
   totalBatchUsage: number;
   whatsappText: string;
+  /** Present for entries read from the Google Sheet. */
+  sourceRow?: number;
 }
 
 export interface StockSummaryResponse {
-  source: 'google_sheets' | 'demo_ledger';
+  source: 'google_sheets' | 'demo_ledger' | 'supabase';
   kpis: KpiSummary;
   stocks: MedicineStockItem[];
   recentSubmissions: SubmissionRecord[];
@@ -105,11 +107,12 @@ export interface SubmitPayload {
     batches: BatchUsage;
     fromGodown: number;
   }>;
+  editId?: string;
 }
 
 export interface SubmitResponse {
   ok: boolean;
-  source: 'google_sheets' | 'demo_ledger';
+  source: 'google_sheets' | 'demo_ledger' | 'supabase';
   submission: SubmissionRecord;
   sheetRows: Array<Array<string | number>>;
   updatedStock: StockSummaryResponse;

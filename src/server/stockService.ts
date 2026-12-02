@@ -282,7 +282,54 @@ function getAppsScriptConfig() {
   return { url, secret };
 }
 
+function getSupabaseConfig() {
+  return {
+    url: (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim().replace(/\/$/, ''),
+    key: (process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || '').trim(),
+  };
+}
+
+function supabaseHeaders(key: string, json = false) {
+  return {
+    apikey: key,
+    Authorization: `Bearer ${key}`,
+    ...(json ? { 'Content-Type': 'application/json', Prefer: 'return=representation' } : {}),
+  };
+}
+
+function buildSupabaseSummary(records: SubmissionRecord[]): StockSummaryResponse {
+  const byName = new Map<string, MedicineStockItem>();
+  for (const med of MASTER_MEDICINES) byName.set(med.name.toLowerCase(), { name: med.name, uom: med.uom, openingStock: 0, fromGodown: 0, batches: createEmptyBatchUsage(), batchUsage: 0, closingStock: 0 });
+  const completedSetsByDate: Record<string, BatchGroupLabel[]> = {};
+  for (const record of [...records].reverse()) {
+    if (record.completedSets?.length) completedSetsByDate[record.entryDate] = Array.from(new Set([...(completedSetsByDate[record.entryDate] ?? []), ...record.completedSets]));
+    for (const item of record.items) {
+      const previous = byName.get(item.medicineName.toLowerCase()) ?? { name: item.medicineName, uom: item.uom, openingStock: 0, fromGodown: 0, batches: createEmptyBatchUsage(), batchUsage: 0, closingStock: 0 };
+      const sameDate = previous.lastUpdated === record.entryDate;
+      byName.set(item.medicineName.toLowerCase(), { ...previous, name: item.medicineName, uom: item.uom, openingStock: sameDate ? previous.openingStock : item.effectiveOpening, fromGodown: roundQty((sameDate ? previous.fromGodown : 0) + item.fromGodown), batches: sameDate ? addBatchUsage(previous.batches ?? createEmptyBatchUsage(), item.batches) : item.batches, batchUsage: roundQty((sameDate ? previous.batchUsage : 0) + item.totalBatchUsage), closingStock: item.closingStock, lastUpdated: record.entryDate });
+    }
+  }
+  const stocks = Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));
+  const total = (field: 'openingStock' | 'fromGodown' | 'batchUsage' | 'closingStock') => roundQty(stocks.reduce((sum, item) => sum + item[field], 0));
+  const summary: StockSummaryResponse = { source: 'supabase', kpis: { reportDate: records[0]?.entryDate ?? getISTDateString(0), totalOpeningStock: total('openingStock'), totalFromGodown: total('fromGodown'), totalBatchUsage: total('batchUsage'), totalClosingStock: total('closingStock'), activeMedicineCount: stocks.filter((item) => item.closingStock > 0).length }, stocks, recentSubmissions: records.slice(0, 50), completedSetsByDate, whatsappSummaryText: '' };
+  summary.whatsappSummaryText = formatLiveStockWhatsApp(summary);
+  return summary;
+}
+
+async function fetchSupabaseSummary(): Promise<StockSummaryResponse> {
+  const { url, key } = getSupabaseConfig();
+  const res = await fetch(`${url}/rest/v1/inventory_entries?select=*&order=created_at.desc`, { headers: supabaseHeaders(key) });
+  if (!res.ok) throw new Error(`Supabase read failed with HTTP ${res.status}`);
+  const rows = (await res.json()) as Array<{ id: string; entry_date: string; entry_type: EntryType; created_at: string; completed_sets: BatchGroupLabel[]; transfer_direction?: 'in' | 'out'; items: MedicineSubmissionItem[] }>;
+  const records: SubmissionRecord[] = rows.map((row) => ({ id: row.id, timestampIST: row.created_at, entryType: row.entry_type, entryDate: row.entry_date, rowsAppended: 1, completedSets: row.completed_sets ?? [], transferDirection: row.transfer_direction, items: (row.items ?? []).map((item) => ({ ...item, uom: getMedicineUom(item.medicineName) })), totalFromGodown: roundQty((row.items ?? []).reduce((sum, item) => sum + item.fromGodown, 0)), totalBatchUsage: roundQty((row.items ?? []).reduce((sum, item) => sum + item.totalBatchUsage, 0)), whatsappText: '' }));
+  for (const record of records) record.whatsappText = formatSubmissionWhatsApp(record);
+  const summary = buildSupabaseSummary(records);
+  return summary;
+}
+
 export async function fetchStockSummary(): Promise<StockSummaryResponse> {
+  const supabase = getSupabaseConfig();
+  if (supabase.url && supabase.key) return fetchSupabaseSummary();
   const { url, secret } = getAppsScriptConfig();
 
   if (!url) {
@@ -468,6 +515,7 @@ export function validateSubmitPayload(body: unknown): SubmitPayload {
     completedSets: completedSets.length > 0 ? completedSets : undefined,
     markGrindingComplete,
     transferDirection,
+    editId: typeof raw.editId === 'string' ? raw.editId : undefined,
     items: sanitizedItems,
   };
 }
@@ -547,6 +595,25 @@ export async function submitInventoryEntries(
   };
   submission.whatsappText = formatSubmissionWhatsApp(submission);
 
+  const supabase = getSupabaseConfig();
+  if (supabase.url && supabase.key) {
+    const editTarget = payload.editId && /^[0-9a-f-]{36}$/i.test(payload.editId) ? `/${payload.editId}` : '';
+    const res = await fetch(`${supabase.url}/rest/v1/inventory_entries${editTarget}`, {
+      method: editTarget ? 'PATCH' : 'POST',
+      headers: supabaseHeaders(supabase.key, true),
+      body: JSON.stringify({
+        entry_date: payload.entryDate,
+        entry_type: payload.entryType,
+        completed_sets: markedGroups ?? [],
+        transfer_direction: payload.transferDirection ?? null,
+        items: computedItems,
+      }),
+    });
+    if (!res.ok) throw new Error(`Supabase save failed with HTTP ${res.status}`);
+    const updatedStock = await fetchSupabaseSummary();
+    return { ok: true, source: 'supabase', submission, sheetRows, updatedStock };
+  }
+
   const { url, secret } = getAppsScriptConfig();
 
   if (!url) {
@@ -600,6 +667,7 @@ export async function submitInventoryEntries(
       timestampIST,
       completedSets: markedGroups ?? [],
       markGrindingComplete: Boolean(markedGroups && markedGroups.length > 0),
+      editId: payload.editId,
       rows: sheetRows,
     }),
   });

@@ -29,7 +29,7 @@ export function WizardShell({
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col">
       {/* Minimal Top Bar */}
       <header className="bg-white border-b border-slate-200">
-        <div className="max-w-xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-xl mx-auto px-4 sm:px-6 min-h-16 py-2 flex items-center justify-between gap-3">
           <button
             type="button"
             onClick={onHome}
@@ -38,14 +38,7 @@ export function WizardShell({
             NSR Medicine Mill
           </button>
 
-          <button
-            type="button"
-            onClick={onOpenWhatsAppSummary}
-            className="min-h-[42px] px-3.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-[#15803D] border border-emerald-200 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-          >
-            <MessageSquareShare className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>WhatsApp Summary</span>
-          </button>
+          <button type="button" onClick={onOpenWhatsAppSummary} className="min-h-[44px] px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-[#15803D] border border-emerald-200 text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"><MessageSquareShare className="w-4 h-4" aria-hidden="true" /><span>Share</span></button>
         </div>
 
         {/* Clean Step Progress Bar */}

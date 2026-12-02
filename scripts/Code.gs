@@ -24,6 +24,7 @@ var FORM_RESPONSES_NAMES = ['Form Responses', 'Form Responses 1'];
 var DAILY_LOG_NAMES = ['Daily Log', 'Daily Stock Log', 'DailyLog'];
 var WHATSAPP_SUMMARY_NAMES = ['WhatsApp Summary', 'Summary', 'Stock Summary'];
 var SET_STATUS_SHEET_NAME = 'Set Status';
+var SET_WISE_LOG_SHEET_NAME = 'Set-Wise Usage Log';
 
 var VALID_BATCH_GROUPS = {
   'B1&B3': true,
@@ -61,6 +62,39 @@ function findSheet_(ss, candidateNames) {
     }
   }
   return null;
+}
+
+/** Adds easy-to-read one-medicine rows for each batch group and stock movement. */
+function syncSetWiseLog_(ss, rows) {
+  var sheet = findSheet_(ss, [SET_WISE_LOG_SHEET_NAME]);
+  if (!sheet) sheet = ss.insertSheet(SET_WISE_LOG_SHEET_NAME);
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(['Date', 'Type', 'Medicine', 'Batch Group', 'Quantity', 'UOM', 'Timestamp IST']);
+  }
+  var groups = ['B1&B3', 'B2&B5', 'B4&B6', 'B8&B9', 'B7&B10', 'C1&C2', 'G1&G2'];
+  var starts = [3, 14, 25, 36, 47];
+  var out = [];
+  for (var r = 0; r < rows.length; r++) {
+    var row = rows[r];
+    var date = formatDateIST_(row[2]);
+    var type = String(row[1] || '');
+    var timestamp = String(row[0] || '');
+    for (var s = 0; s < starts.length; s++) {
+      var base = starts[s];
+      var medicine = String(row[base] || '').trim();
+      if (!medicine) continue;
+      var uom = getUom_(medicine, '');
+      var opening = num_(row[base + 1]);
+      if (hasNumericValue_(row[base + 1])) out.push([date, type, medicine, 'Opening Stock', opening, uom, timestamp]);
+      for (var g = 0; g < groups.length; g++) {
+        var qty = num_(row[base + 2 + g]);
+        if (qty !== 0) out.push([date, type, medicine, groups[g], qty, uom, timestamp]);
+      }
+      var godown = num_(row[base + 9]);
+      if (godown !== 0) out.push([date, type, medicine, 'From Godown', godown, uom, timestamp]);
+    }
+  }
+  if (out.length > 0) sheet.getRange(sheet.getLastRow() + 1, 1, out.length, out[0].length).setValues(out);
 }
 
 function formatDateIST_(value) {
@@ -339,11 +373,12 @@ function readFormResponses_(sheet) {
 
   var values = sheet.getDataRange().getValues();
   var headerRow = values[0] || [];
-  var hasG1G2Schema =
-    headerRow.length >= 57 ||
-    headerRow.some(function (h) {
-      return String(h || '').toLowerCase().replace(/\s+/g, '').indexOf('g1&g2') !== -1;
-    });
+  // Do not use the number of columns here. Older sheets can contain empty
+  // extra columns, which would shift medicine 2, 3, 4 and 5 and read "Yes"
+  // as a medicine name. The real G1&G2 header is the reliable check.
+  var hasG1G2Schema = headerRow.some(function (h) {
+    return String(h || '').toLowerCase().replace(/\s+/g, '').indexOf('g1&g2') !== -1;
+  });
   var slotStarts = hasG1G2Schema ? [3, 14, 25, 36, 47] : [3, 13, 23, 33, 43];
 
   var grouped = {};
@@ -370,6 +405,7 @@ function readFormResponses_(sheet) {
     if (!grouped[groupKey]) {
       grouped[groupKey] = {
         id: 'sheet-' + r + '-' + groupOrder.length,
+        sourceRow: r + 1,
         timestampIST: tsIST,
         entryType: entryType,
         entryDate: entryDate,
@@ -618,12 +654,9 @@ function doPost(e) {
     var headerRow = sheet.getLastRow() >= 1
       ? sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getValues()[0]
       : [];
-    var sheetHasG1G2 =
-      sheet.getLastRow() === 0 ||
-      headerRow.length >= 57 ||
-      headerRow.some(function (h) {
-        return String(h || '').toLowerCase().replace(/\s+/g, '').indexOf('g1&g2') !== -1;
-      });
+    var sheetHasG1G2 = sheet.getLastRow() === 0 || headerRow.some(function (h) {
+      return String(h || '').toLowerCase().replace(/\s+/g, '').indexOf('g1&g2') !== -1;
+    });
 
     var colCount = sheetHasG1G2 ? 57 : 52;
     var g1g2Indices = [11, 22, 33, 44, 55];
@@ -674,13 +707,35 @@ function doPost(e) {
     }
 
     var startRow = sheet.getLastRow() + 1;
-    sheet.getRange(startRow, 1, normalized.length, colCount).setValues(normalized);
+    var editId = String(body.editId || '');
+    var editRow = 0;
+    if (editId.indexOf('sheet-') === 0) {
+      var editParts = editId.split('-');
+      editRow = Number(editParts[1]) || 0;
+    }
+    if (editRow > 1 && editRow <= sheet.getLastRow()) {
+      var oldValues = sheet.getDataRange().getValues();
+      var oldTs = String(oldValues[editRow - 1][0] || '');
+      var oldType = String(oldValues[editRow - 1][1] || '');
+      var oldDate = String(oldValues[editRow - 1][2] || '');
+      var matchingRows = [];
+      for (var mr = 1; mr < oldValues.length; mr++) {
+        if (String(oldValues[mr][0] || '') === oldTs && String(oldValues[mr][1] || '') === oldType && String(oldValues[mr][2] || '') === oldDate) matchingRows.push(mr + 1);
+      }
+      for (var wr = 0; wr < normalized.length && wr < matchingRows.length; wr++) sheet.getRange(matchingRows[wr], 1, 1, colCount).setValues([normalized[wr]]);
+      if (normalized.length > matchingRows.length) sheet.getRange(sheet.getLastRow() + 1, 1, normalized.length - matchingRows.length, colCount).setValues(normalized.slice(matchingRows.length));
+      if (matchingRows.length > normalized.length) for (var dr = matchingRows.length - 1; dr >= normalized.length; dr--) sheet.deleteRow(matchingRows[dr]);
+    } else {
+      sheet.getRange(startRow, 1, normalized.length, colCount).setValues(normalized);
+    }
 
     if (body.markGrindingComplete && Array.isArray(body.completedSets) && body.completedSets.length > 0) {
       var ts = body.timestampIST || Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd HH:mm:ss');
       var entryDate = body.entryDate || Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd');
       saveCompletedSets_(ss, entryDate, body.completedSets, ts);
     }
+
+    syncSetWiseLog_(ss, normalized);
 
     SpreadsheetApp.flush();
 

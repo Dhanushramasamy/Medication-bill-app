@@ -35,6 +35,7 @@ import {
 } from './components/FlowCGodownWizard';
 import { WizardSuccessScreen } from './components/WizardSuccessScreen';
 import { WhatsAppModal } from './components/WhatsAppModal';
+import { PreviousDataView } from './components/PreviousDataView';
 
 let idSeq = 1;
 function nextId(prefix: string): string {
@@ -118,6 +119,8 @@ export default function App() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [lastSubmission, setLastSubmission] =
     useState<SubmissionRecord | null>(null);
+  const [editingSubmission, setEditingSubmission] = useState<SubmissionRecord | null>(null);
+  const [showPreviousData, setShowPreviousData] = useState(false);
 
   // WhatsApp Summary / Share Modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -185,6 +188,8 @@ export default function App() {
     setCurrentMedEntry(createEmptyMedEntry());
     setGodownDirection(null);
     setGodownLines([createEmptyGodownLine()]);
+    setEditingSubmission(null);
+    setShowPreviousData(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -202,6 +207,34 @@ export default function App() {
     setSubmitError(null);
     setFlow(nextFlow);
     setStep(2);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function handleEditSubmission(submission: SubmissionRecord) {
+    setShowPreviousData(false);
+    setEditingSubmission(submission);
+    setEntryType(submission.entryType);
+    setEntryDate(submission.entryDate);
+    setFlow('medicine');
+    const entries = submission.items.map((item) => {
+      const batches = createEmptyBatchUsage();
+      for (const key of Object.keys(batches) as BatchKey[]) {
+        batches[key] = Number(item.batches?.[key] ?? 0) || 0;
+      }
+      return {
+        id: nextId('edit'),
+        medicineName: item.medicineName,
+        overrideEnabled: item.openingOverride !== null,
+        overrideValue:
+          item.openingOverride === null ? '' : String(item.openingOverride),
+        batches: Object.fromEntries(
+          Object.entries(batches).map(([key, value]) => [key, value ? String(value) : ''])
+        ) as MedicineWizardEntry['batches'],
+      };
+    });
+    setQueuedMedEntries(entries.slice(0, -1));
+    setCurrentMedEntry(entries[entries.length - 1] ?? createEmptyMedEntry());
+    setStep(3);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -343,6 +376,7 @@ export default function App() {
         },
         fromGodown: 0,
       })),
+      editId: editingSubmission?.id,
     };
 
     void submitPayload(payload);
@@ -377,6 +411,34 @@ export default function App() {
       : flow === 'godown'
       ? 'Godown Transfer'
       : undefined;
+
+  function handleSaveInlineEdit(
+    submission: SubmissionRecord,
+    itemIndex: number,
+    editedItem: SubmissionRecord['items'][number]
+  ) {
+    const items = submission.items.map((item, index) =>
+      index === itemIndex
+        ? {
+            medicineName: editedItem.medicineName,
+            openingOverride: editedItem.openingOverride,
+            batches: editedItem.batches,
+            fromGodown: editedItem.fromGodown,
+          }
+        : {
+            medicineName: item.medicineName,
+            openingOverride: item.openingOverride,
+            batches: item.batches,
+            fromGodown: item.fromGodown,
+          }
+    );
+    void submitPayload({
+      entryType: submission.entryType,
+      entryDate: submission.entryDate,
+      items,
+      editId: submission.id,
+    });
+  }
 
   return (
     <>
@@ -416,7 +478,11 @@ export default function App() {
           </div>
         )}
 
-        {step === 1 && (
+        {step === 1 && showPreviousData && (
+          <PreviousDataView submissions={stockData?.recentSubmissions ?? []} onBack={() => setShowPreviousData(false)} onEdit={handleEditSubmission} onSaveInline={handleSaveInlineEdit} />
+        )}
+
+        {step === 1 && !showPreviousData && (
           <Step1Home
             entryType={entryType}
             entryDate={entryDate}
@@ -428,6 +494,7 @@ export default function App() {
             onChangeEntryDate={setEntryDate}
             onRefreshStock={() => void loadStock(true)}
             onSelectFlow={handleSelectFlow}
+            onOpenPreviousData={() => setShowPreviousData(true)}
           />
         )}
 
@@ -517,6 +584,17 @@ export default function App() {
               } else {
                 setQueuedMedEntries((prev) => prev.filter((q) => q.id !== id));
               }
+            }}
+            onEditQueued={(id) => {
+              const selected = [
+                ...queuedMedEntries,
+                ...(currentMedEntry.medicineName ? [currentMedEntry] : []),
+              ].find((entry) => entry.id === id);
+              if (!selected) return;
+              setQueuedMedEntries((prev) => prev.filter((entry) => entry.id !== id));
+              setCurrentMedEntry(selected);
+              setStep(3);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             onGoToReviewWithQueued={() => {
               setCurrentMedEntry(createEmptyMedEntry());
