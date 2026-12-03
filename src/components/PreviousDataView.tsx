@@ -3,9 +3,9 @@ import { Fragment, useState } from 'react';
 import { BATCH_FIELDS, formatDisplayDate, formatQty, getISTDateString, parseDecimalInput, sanitizeDecimalString } from '../lib/sheetSchema';
 import type { MedicineSubmissionItem, SubmissionRecord } from '../types/inventory';
 
-interface PreviousDataViewProps { submissions: SubmissionRecord[]; onBack: () => void; onEdit: (submission: SubmissionRecord) => void; onSaveInline: (submission: SubmissionRecord, itemIndex: number, item: MedicineSubmissionItem) => void; }
+interface PreviousDataViewProps { submissions: SubmissionRecord[]; onBack: () => void; onEdit: (submission: SubmissionRecord) => void; onSaveInline: (submission: SubmissionRecord, itemIndex: number, item: MedicineSubmissionItem) => void; onDeleteEntry: (submission: SubmissionRecord) => void; }
 
-export function PreviousDataView({ submissions, onBack, onSaveInline }: PreviousDataViewProps) {
+export function PreviousDataView({ submissions, onBack, onSaveInline, onDeleteEntry }: PreviousDataViewProps) {
   const today = getISTDateString(0); const [date, setDate] = useState(submissions[0]?.entryDate ?? today); const [editingKey, setEditingKey] = useState<string | null>(null); const [draft, setDraft] = useState<MedicineSubmissionItem | null>(null);
   const entries = submissions.filter((item) => item.entryDate === date);
   const latestByMedicine = new Map<string, { submission: SubmissionRecord; item: MedicineSubmissionItem; itemIndex: number }>();
@@ -17,6 +17,7 @@ export function PreviousDataView({ submissions, onBack, onSaveInline }: Previous
   }
   const rows = Array.from(latestByMedicine.values());
   return <div className="space-y-5">
+    {entries.length > 0 && <button type="button" onClick={() => { if (window.confirm(`Delete the complete entry for ${entries[0].entryDate}?`)) onDeleteEntry(entries[0]); }} className="min-h-[42px] px-4 rounded-xl bg-red-50 border border-red-200 text-red-700 font-bold cursor-pointer">Delete latest entry</button>}
     <button type="button" onClick={onBack} className="min-h-[46px] px-3 rounded-xl text-base font-bold text-slate-700 hover:bg-slate-100 inline-flex items-center gap-2 cursor-pointer"><ArrowLeft className="w-5 h-5" aria-hidden="true" /> Back to home</button>
     <div className="space-y-1"><div className="flex items-center gap-2"><History className="w-6 h-6 text-[#15803D]" aria-hidden="true" /><h1 className="text-3xl font-extrabold text-slate-950">Previous data</h1></div><p className="text-base text-slate-700">Choose a date to see old stock details.</p></div>
     <label className="bg-white border border-slate-300 rounded-2xl p-4 flex items-center gap-3 text-base font-bold text-slate-800"><Calendar className="w-5 h-5 text-[#15803D]" aria-hidden="true" /><span>Choose date</span><input type="date" max={today} value={date} onChange={(e) => setDate(e.target.value)} className="ml-auto min-h-[46px] rounded-xl border border-slate-300 px-3 text-base font-bold" /></label>

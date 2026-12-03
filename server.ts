@@ -9,6 +9,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import {
   fetchStockSummary,
+  deleteInventoryEntry,
   submitInventoryEntries,
 } from './src/server/stockService.ts';
 
@@ -47,6 +48,16 @@ async function startServer() {
           ? 400
           : 502;
       res.status(status).json({ ok: false, error: message });
+    }
+  });
+
+  app.delete('/api/entries/:id', async (req, res) => {
+    try {
+      const updatedStock = await deleteInventoryEntry(req.params.id);
+      res.json({ ok: true, updatedStock });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to delete entry.';
+      res.status(message.includes('Invalid') ? 400 : 502).json({ ok: false, error: message });
     }
   });
 

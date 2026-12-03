@@ -77,6 +77,7 @@ export const MASTER_MEDICINE_NAMES: readonly string[] = [
   'Sulcoprim',
   'Symerzyme',
   'Terox 200',
+  'Taxicure',
   'Toxol',
   'Trasic Boost',
   'Tridium',

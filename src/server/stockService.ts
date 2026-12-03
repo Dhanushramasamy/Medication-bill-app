@@ -423,6 +423,15 @@ export async function fetchStockSummary(): Promise<StockSummaryResponse> {
   return summary;
 }
 
+export async function deleteInventoryEntry(id: string): Promise<StockSummaryResponse> {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error('Invalid entry id.');
+  const supabase = getSupabaseConfig();
+  if (!supabase.url || !supabase.key) throw new Error('Delete is available only with the database connection.');
+  const res = await fetch(`${supabase.url}/rest/v1/inventory_entries?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE', headers: supabaseHeaders(supabase.key, true) });
+  if (!res.ok) throw new Error(`Delete failed with HTTP ${res.status}`);
+  return fetchSupabaseSummary();
+}
+
 const VALID_ENTRY_TYPES = new Set<EntryType>([
   "Today's Entry",
   'Missed / Past Date Entry',
