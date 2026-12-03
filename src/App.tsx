@@ -558,9 +558,29 @@ export default function App() {
             stockByName={stockByName}
             submitting={submitting}
             submitError={submitError}
-            onSelectMedicine={(medicineName) =>
-              setCurrentMedEntry((prev) => ({ ...prev, medicineName }))
-            }
+            onSelectMedicine={(medicineName) => {
+              const selectedDate = entryType === "Today's Entry" ? getISTDateString(0) : entryDate;
+              const existing = stockData?.recentSubmissions
+                ?.filter((submission) => submission.entryDate === selectedDate)
+                .flatMap((submission) => submission.items.map((item, itemIndex) => ({ submission, item, itemIndex })))
+                .find(({ item }) => item.medicineName.toLowerCase() === medicineName.toLowerCase());
+              if (!existing) {
+                setEditingSubmission(null);
+                setCurrentMedEntry((prev) => ({ ...prev, medicineName }));
+                return;
+              }
+              const batches = createEmptyBatchUsage();
+              for (const key of Object.keys(batches) as BatchKey[]) batches[key] = Number(existing.item.batches?.[key] ?? 0) || 0;
+              setEditingSubmission(existing.submission);
+              setQueuedMedEntries([]);
+              setCurrentMedEntry({
+                id: nextId('existing'),
+                medicineName: existing.item.medicineName,
+                overrideEnabled: existing.item.openingOverride !== null,
+                overrideValue: existing.item.openingOverride === null ? '' : String(existing.item.openingOverride),
+                batches: Object.fromEntries(Object.entries(batches).map(([key, value]) => [key, value ? String(value) : ''])) as MedicineWizardEntry['batches'],
+              });
+            }}
             onUpdateCurrent={(patch) => {
               setSubmitError(null);
               setCurrentMedEntry((prev) => ({ ...prev, ...patch }));

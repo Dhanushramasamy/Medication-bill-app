@@ -597,8 +597,11 @@ export async function submitInventoryEntries(
 
   const supabase = getSupabaseConfig();
   if (supabase.url && supabase.key) {
-    const editTarget = payload.editId && /^[0-9a-f-]{36}$/i.test(payload.editId) ? `/${payload.editId}` : '';
-    const res = await fetch(`${supabase.url}/rest/v1/inventory_entries${editTarget}`, {
+    const editTarget = payload.editId && /^[0-9a-f-]{36}$/i.test(payload.editId) ? payload.editId : '';
+    const endpoint = editTarget
+      ? `${supabase.url}/rest/v1/inventory_entries?id=eq.${encodeURIComponent(editTarget)}`
+      : `${supabase.url}/rest/v1/inventory_entries`;
+    const res = await fetch(endpoint, {
       method: editTarget ? 'PATCH' : 'POST',
       headers: supabaseHeaders(supabase.key, true),
       body: JSON.stringify({

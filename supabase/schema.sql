@@ -21,3 +21,5 @@ create policy "app can add inventory entries"
   on public.inventory_entries for insert to anon with check (true);
 create policy "app can edit inventory entries"
   on public.inventory_entries for update to anon using (true) with check (true);
+create policy "app can delete inventory entries"
+  on public.inventory_entries for delete to anon using (true);
