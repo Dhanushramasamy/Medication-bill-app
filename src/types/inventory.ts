@@ -59,6 +59,7 @@ export interface KpiSummary {
 }
 
 export interface MedicineSubmissionItem {
+  medicineId?: string;
   medicineName: string;
   uom: Uom;
   expectedOpening: number;

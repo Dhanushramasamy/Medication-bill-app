@@ -82,6 +82,7 @@ const FALLBACK_STOCKS: MedicineStockItem[] = MASTER_MEDICINES.map((m) => ({
 
 export default function App() {
   const [stockData, setStockData] = useState<StockSummaryResponse | null>(null);
+  const [databaseMedicines, setDatabaseMedicines] = useState<Array<{ name: string; uom: 'kg' | 'lit' }>>([]);
   const [loadingStock, setLoadingStock] = useState(true);
   const [refreshingStock, setRefreshingStock] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -89,6 +90,7 @@ export default function App() {
     try { return JSON.parse(localStorage.getItem('nsr-custom-medicines') ?? '[]'); } catch { return []; }
   });
   const [customMedicineUnits, setCustomMedicineUnits] = useState<Record<string, 'kg' | 'lit'>>(() => { try { return JSON.parse(localStorage.getItem('nsr-custom-medicine-units') ?? '{}'); } catch { return {}; } });
+  const [deletedMedicineNames, setDeletedMedicineNames] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('nsr-deleted-medicines') ?? '[]'); } catch { return []; } });
 
   // Wizard Navigation State
   const [flow, setFlow] = useState<WizardFlowId | null>(null);
@@ -169,11 +171,19 @@ export default function App() {
     void loadStock(false);
   }, [loadStock]);
 
+  useEffect(() => {
+    void fetch('/api/medicines').then(async (response) => {
+      if (!response.ok) throw new Error('Unable to load medicine list.');
+      const data = await response.json() as { medicines: Array<{ name: string; uom: 'kg' | 'lit' }> };
+      setDatabaseMedicines(data.medicines);
+    }).catch(() => { /* The local list remains available until the database table is created. */ });
+  }, []);
+
   const stocks = useMemo(() => {
-    const base = stockData?.stocks ?? FALLBACK_STOCKS;
+    const base = (stockData?.stocks ?? FALLBACK_STOCKS).filter((item) => !deletedMedicineNames.some((name) => name.toLowerCase() === item.name.toLowerCase())).map((item) => ({ ...item, uom: customMedicineUnits[item.name] ?? item.uom }));
     const known = new Set(base.map((item) => item.name.toLowerCase()));
-    return [...base, ...customMedicineNames.filter((name) => !known.has(name.toLowerCase())).map((name) => ({ name, uom: customMedicineUnits[name] ?? getMedicineUom(name), openingStock: 0, fromGodown: 0, batchUsage: 0, closingStock: 0 }))];
-  }, [stockData, customMedicineNames, customMedicineUnits]);
+    return [...base, ...customMedicineNames.filter((name) => !deletedMedicineNames.some((deleted) => deleted.toLowerCase() === name.toLowerCase())).filter((name) => !known.has(name.toLowerCase())).map((name) => ({ name, uom: customMedicineUnits[name] ?? getMedicineUom(name), openingStock: 0, fromGodown: 0, batchUsage: 0, closingStock: 0 }))];
+  }, [stockData, customMedicineNames, customMedicineUnits, deletedMedicineNames]);
 
   const stockByName = useMemo(() => {
     const map = new Map<string, MedicineStockItem>();
@@ -216,7 +226,8 @@ export default function App() {
   function handleSelectFlow(nextFlow: WizardFlowId) {
     setSubmitError(null);
     setFlow(nextFlow);
-    setStep(2);
+    // Medicine management is a page, not a wizard step.
+    setStep(nextFlow === 'manageMedicines' || nextFlow === 'addMedicine' ? 1 : 2);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -504,7 +515,7 @@ export default function App() {
           <PreviousDataView submissions={stockData?.recentSubmissions ?? []} onBack={() => setShowPreviousData(false)} onEdit={handleEditSubmission} onSaveInline={handleSaveInlineEdit} onDeleteEntry={handleDeleteEntry} />
         )}
 
-        {step === 1 && !showPreviousData && (
+        {step === 1 && !showPreviousData && !flow && (
           <Step1Home
             entryType={entryType}
             entryDate={entryDate}
@@ -530,7 +541,7 @@ export default function App() {
           }} />
         )}
 
-        {flow === 'manageMedicines' && step === 1 && <ManageMedicinesPage medicines={stocks} customNames={customMedicineNames} onBack={resetToHome} onSave={(oldName, name, uom) => { const names = customMedicineNames.map((item) => item === oldName ? name : item); const units = { ...customMedicineUnits, [name]: uom }; setCustomMedicineNames(names); setCustomMedicineUnits(units); localStorage.setItem('nsr-custom-medicines', JSON.stringify(names)); localStorage.setItem('nsr-custom-medicine-units', JSON.stringify(units)); }} onDelete={(name) => { const names = customMedicineNames.filter((item) => item !== name); const units = { ...customMedicineUnits }; delete units[name]; setCustomMedicineNames(names); setCustomMedicineUnits(units); localStorage.setItem('nsr-custom-medicines', JSON.stringify(names)); localStorage.setItem('nsr-custom-medicine-units', JSON.stringify(units)); }} />}
+        {flow === 'manageMedicines' && step === 1 && <ManageMedicinesPage medicines={(databaseMedicines.length ? databaseMedicines.map((medicine) => ({ ...medicine, openingStock: 0, fromGodown: 0, batchUsage: 0, closingStock: 0 })) : [...stocks, ...MASTER_MEDICINES.filter((m) => !deletedMedicineNames.some((deleted) => deleted.toLowerCase() === m.name.toLowerCase()) && !stocks.some((s) => s.name.toLowerCase() === m.name.toLowerCase())).map((m) => ({ name: m.name, uom: customMedicineUnits[m.name] ?? m.uom, openingStock: 0, fromGodown: 0, batchUsage: 0, closingStock: 0 }))])} customNames={customMedicineNames} onBack={resetToHome} onSave={async (oldName, name, uom) => { const response = await fetch('/api/medicines', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ oldName, name, uom }) }); if (!response.ok) { setSubmitError('Could not save medicine. Please try again.'); return; } const data = await response.json() as { medicines: Array<{ name: string; uom: 'kg' | 'lit' }> }; setDatabaseMedicines(data.medicines); }} onDelete={async (name) => { const response = await fetch(`/api/medicines/${encodeURIComponent(name)}`, { method: 'DELETE' }); if (!response.ok) { setSubmitError('Could not delete medicine. Please try again.'); return; } const data = await response.json() as { medicines: Array<{ name: string; uom: 'kg' | 'lit' }> }; setDatabaseMedicines(data.medicines); }} />}
 
         {flow === 'set' && (step === 2 || step === 3 || step === 4) && (
           <FlowASetWizard

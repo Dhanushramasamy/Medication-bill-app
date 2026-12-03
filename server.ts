@@ -11,6 +11,9 @@ import {
   fetchStockSummary,
   deleteInventoryEntry,
   submitInventoryEntries,
+  fetchMedicineCatalog,
+  saveMedicine,
+  deleteMedicine,
 } from './src/server/stockService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -32,6 +35,21 @@ async function startServer() {
         err instanceof Error ? err.message : 'Failed to load stock summary.';
       res.status(502).json({ ok: false, error: message });
     }
+  });
+
+  app.get('/api/medicines', async (_req, res) => {
+    try { res.json({ medicines: await fetchMedicineCatalog() }); }
+    catch (err) { res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to load medicines.' }); }
+  });
+
+  app.post('/api/medicines', async (req, res) => {
+    try { res.json({ medicines: await saveMedicine(String(req.body?.oldName ?? ''), String(req.body?.name ?? ''), req.body?.uom === 'lit' ? 'lit' : 'kg') }); }
+    catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to save medicine.' }); }
+  });
+
+  app.delete('/api/medicines/:name', async (req, res) => {
+    try { res.json({ medicines: await deleteMedicine(decodeURIComponent(req.params.name)) }); }
+    catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete medicine.' }); }
   });
 
   app.post('/api/submit', async (req, res) => {

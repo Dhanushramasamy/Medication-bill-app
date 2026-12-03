@@ -297,6 +297,48 @@ function supabaseHeaders(key: string, json = false) {
   };
 }
 
+export interface MedicineCatalogRecord { id?: string; name: string; uom: 'kg' | 'lit'; is_active: boolean; }
+
+export async function fetchMedicineCatalog(): Promise<MedicineCatalogRecord[]> {
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) throw new Error('Medicine management needs the database connection.');
+  const res = await fetch(`${url}/rest/v1/medicines?select=id,name,uom,is_active&order=name.asc`, { headers: supabaseHeaders(key) });
+  if (!res.ok) throw new Error(`Medicine read failed with HTTP ${res.status}`);
+  const rows = (await res.json()) as MedicineCatalogRecord[];
+  const known = new Set(rows.map((row) => row.name.toLowerCase()));
+  const missing = MASTER_MEDICINES.filter((medicine) => !known.has(medicine.name.toLowerCase()));
+  if (missing.length) {
+    const seed = await fetch(`${url}/rest/v1/medicines`, { method: 'POST', headers: { ...supabaseHeaders(key, true), Prefer: 'resolution=ignore-duplicates,return=minimal' }, body: JSON.stringify(missing.map((medicine) => ({ name: medicine.name, uom: medicine.uom, is_active: true }))) });
+    if (!seed.ok) throw new Error(`Medicine catalog seed failed with HTTP ${seed.status}`);
+    const refreshed = await fetch(`${url}/rest/v1/medicines?select=id,name,uom,is_active&order=name.asc`, { headers: supabaseHeaders(key) });
+    if (!refreshed.ok) throw new Error(`Medicine catalog refresh failed with HTTP ${refreshed.status}`);
+    return ((await refreshed.json()) as MedicineCatalogRecord[]).filter((row) => row.is_active);
+  }
+  return rows.filter((row) => row.is_active);
+}
+
+export async function saveMedicine(oldName: string, name: string, uom: 'kg' | 'lit'): Promise<MedicineCatalogRecord[]> {
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) throw new Error('Medicine management needs the database connection.');
+  if (!name.trim()) throw new Error('Medicine name is required.');
+  const body = JSON.stringify({ name: name.trim(), uom, is_active: true });
+  const upsert = await fetch(`${url}/rest/v1/medicines?on_conflict=name`, { method: 'POST', headers: { ...supabaseHeaders(key, true), Prefer: 'resolution=merge-duplicates,return=minimal' }, body });
+  if (!upsert.ok) throw new Error(`Medicine save failed with HTTP ${upsert.status}`);
+  if (oldName.trim().toLowerCase() !== name.trim().toLowerCase()) {
+    const deactivate = await fetch(`${url}/rest/v1/medicines?name=eq.${encodeURIComponent(oldName)}`, { method: 'PATCH', headers: supabaseHeaders(key, true), body: JSON.stringify({ is_active: false }) });
+    if (!deactivate.ok) throw new Error(`Old medicine update failed with HTTP ${deactivate.status}`);
+  }
+  return fetchMedicineCatalog();
+}
+
+export async function deleteMedicine(name: string): Promise<MedicineCatalogRecord[]> {
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) throw new Error('Medicine management needs the database connection.');
+  const res = await fetch(`${url}/rest/v1/medicines?name=eq.${encodeURIComponent(name)}`, { method: 'PATCH', headers: supabaseHeaders(key, true), body: JSON.stringify({ is_active: false }) });
+  if (!res.ok) throw new Error(`Medicine delete failed with HTTP ${res.status}`);
+  return fetchMedicineCatalog();
+}
+
 function buildSupabaseSummary(records: SubmissionRecord[]): StockSummaryResponse {
   const byName = new Map<string, MedicineStockItem>();
   for (const med of MASTER_MEDICINES) byName.set(med.name.toLowerCase(), { name: med.name, uom: med.uom, openingStock: 0, fromGodown: 0, batches: createEmptyBatchUsage(), batchUsage: 0, closingStock: 0 });
@@ -606,6 +648,12 @@ export async function submitInventoryEntries(
 
   const supabase = getSupabaseConfig();
   if (supabase.url && supabase.key) {
+    const catalogResponse = await fetch(`${supabase.url}/rest/v1/medicines?select=id,name&is_active=eq.true`, { headers: supabaseHeaders(supabase.key) });
+    if (!catalogResponse.ok) throw new Error(`Medicine catalog read failed with HTTP ${catalogResponse.status}`);
+    const catalog = (await catalogResponse.json()) as Array<{ id: string; name: string }>;
+    const catalogByName = new Map(catalog.map((medicine) => [medicine.name.toLowerCase(), medicine.id]));
+    for (const item of computedItems) item.medicineId = catalogByName.get(item.medicineName.toLowerCase());
+    if (computedItems.some((item) => !item.medicineId)) throw new Error('A medicine is not linked to the database catalog. Refresh the medicine list and try again.');
     const editTarget = payload.editId && /^[0-9a-f-]{36}$/i.test(payload.editId) ? payload.editId : '';
     const endpoint = editTarget
       ? `${supabase.url}/rest/v1/inventory_entries?id=eq.${encodeURIComponent(editTarget)}`
@@ -622,6 +670,14 @@ export async function submitInventoryEntries(
       }),
     });
     if (!res.ok) throw new Error(`Supabase save failed with HTTP ${res.status}`);
+    const savedRows = (await res.json()) as Array<{ id: string }>;
+    const entryId = editTarget || savedRows[0]?.id;
+    if (entryId) {
+      await fetch(`${supabase.url}/rest/v1/inventory_entry_items?entry_id=eq.${encodeURIComponent(entryId)}`, { method: 'DELETE', headers: supabaseHeaders(supabase.key) });
+      const itemRows = computedItems.map((item) => ({ entry_id: entryId, medicine_id: item.medicineId, uom: item.uom, opening_override: item.openingOverride, effective_opening: item.effectiveOpening, from_godown: item.fromGodown, b1b3: item.batches.b1b3, b2b5: item.batches.b2b5, b4b6: item.batches.b4b6, b8b9: item.batches.b8b9, b7b10: item.batches.b7b10, c1c2: item.batches.c1c2, g1g2: item.batches.g1g2, closing_stock: item.closingStock }));
+      const itemResponse = await fetch(`${supabase.url}/rest/v1/inventory_entry_items`, { method: 'POST', headers: supabaseHeaders(supabase.key, true), body: JSON.stringify(itemRows) });
+      if (!itemResponse.ok) throw new Error(`Inventory item link failed with HTTP ${itemResponse.status}`);
+    }
     const updatedStock = await fetchSupabaseSummary();
     return { ok: true, source: 'supabase', submission, sheetRows, updatedStock };
   }
