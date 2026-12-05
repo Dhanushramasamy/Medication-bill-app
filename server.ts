@@ -10,10 +10,12 @@ import { fileURLToPath } from 'url';
 import {
   fetchStockSummary,
   deleteInventoryEntry,
+  deleteInventoryItem,
   submitInventoryEntries,
   fetchMedicineCatalog,
   saveMedicine,
   deleteMedicine,
+  fetchStockSummaryForDate,
 } from './src/server/stockService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -42,13 +44,18 @@ async function startServer() {
     catch (err) { res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to load medicines.' }); }
   });
 
+  app.get('/api/summary', async (req, res) => {
+    try { res.json(await fetchStockSummaryForDate(String(req.query.date ?? ''))); }
+    catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to load report.' }); }
+  });
+
   app.post('/api/medicines', async (req, res) => {
     try { res.json({ medicines: await saveMedicine(String(req.body?.oldName ?? ''), String(req.body?.name ?? ''), req.body?.uom === 'lit' ? 'lit' : 'kg') }); }
     catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to save medicine.' }); }
   });
 
-  app.delete('/api/medicines/:name', async (req, res) => {
-    try { res.json({ medicines: await deleteMedicine(decodeURIComponent(req.params.name)) }); }
+  app.delete('/api/medicines/:id', async (req, res) => {
+    try { res.json({ medicines: await deleteMedicine(decodeURIComponent(req.params.id)) }); }
     catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete medicine.' }); }
   });
 
@@ -75,6 +82,16 @@ async function startServer() {
       res.json({ ok: true, updatedStock });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to delete entry.';
+      res.status(message.includes('Invalid') ? 400 : 502).json({ ok: false, error: message });
+    }
+  });
+
+  app.delete('/api/entries/:id/items/:itemIndex', async (req, res) => {
+    try {
+      const updatedStock = await deleteInventoryItem(req.params.id, Number(req.params.itemIndex));
+      res.json({ ok: true, updatedStock });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to delete medicine entry.';
       res.status(message.includes('Invalid') ? 400 : 502).json({ ok: false, error: message });
     }
   });

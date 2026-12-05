@@ -19,6 +19,7 @@ import type {
   KpiSummary,
   MedicineStockItem,
   SubmissionRecord,
+  StockSummaryResponse,
 } from '../types/inventory';
 
 interface WhatsAppModalProps {
@@ -29,6 +30,7 @@ interface WhatsAppModalProps {
   stocks: MedicineStockItem[];
   liveSummaryText: string;
   reportDate: string;
+  onLoadSummary: (date: string) => Promise<StockSummaryResponse>;
   onClose: () => void;
 }
 
@@ -40,6 +42,7 @@ export function WhatsAppModal({
   stocks,
   liveSummaryText,
   reportDate,
+  onLoadSummary,
   onClose,
 }: WhatsAppModalProps) {
   const [imageResult, setImageResult] = useState<SummaryImageResult | null>(
@@ -50,6 +53,32 @@ export function WhatsAppModal({
   const [shareStatus, setShareStatus] = useState<string | null>(null);
   const [showTextPreview, setShowTextPreview] = useState(false);
   const [copiedText, setCopiedText] = useState(false);
+  const [selectedDate, setSelectedDate] = useState(reportDate);
+  const [selectedSummary, setSelectedSummary] = useState<StockSummaryResponse | null>(null);
+  const [loadingDate, setLoadingDate] = useState(false);
+
+  const viewKpis = selectedSummary?.kpis ?? kpis;
+  const viewStocks = selectedSummary?.stocks ?? stocks;
+  const viewText = selectedSummary?.whatsappSummaryText ?? liveSummaryText;
+  const viewDate = selectedSummary?.kpis.reportDate ?? selectedDate;
+
+  useEffect(() => {
+    if (open) {
+      setSelectedDate(reportDate);
+      setSelectedSummary(null);
+    }
+  }, [open, reportDate]);
+
+  useEffect(() => {
+    if (!open || mode === 'post_submit') return;
+    let cancelled = false;
+    setLoadingDate(true);
+    onLoadSummary(selectedDate)
+      .then((summary) => { if (!cancelled) setSelectedSummary(summary); })
+      .catch((err) => { if (!cancelled) setRenderError(err instanceof Error ? err.message : 'Could not load this date.'); })
+      .finally(() => { if (!cancelled) setLoadingDate(false); });
+    return () => { cancelled = true; };
+  }, [open, mode, selectedDate, onLoadSummary]);
 
   useEffect(() => {
     if (!open) {
@@ -66,9 +95,9 @@ export function WhatsAppModal({
     renderWhatsAppSummaryImage({
       mode,
       submission,
-      kpis,
-      stocks,
-      reportDate,
+      kpis: viewKpis,
+      stocks: viewStocks,
+      reportDate: viewDate,
     })
       .then((res) => {
         if (!cancelled) {
@@ -90,7 +119,7 @@ export function WhatsAppModal({
     return () => {
       cancelled = true;
     };
-  }, [open, mode, submission, kpis, stocks, reportDate]);
+  }, [open, mode, submission, viewKpis, viewStocks, viewDate]);
 
   useEffect(() => {
     if (!open) return;
@@ -106,12 +135,12 @@ export function WhatsAppModal({
   const effectiveDate =
     mode === 'post_submit' && submission
       ? submission.entryDate
-      : kpis?.reportDate || reportDate;
+      : viewDate;
 
   const messageText =
     mode === 'post_submit' && submission
       ? submission.whatsappText
-      : liveSummaryText;
+      : viewText;
 
   function triggerDownload(result: SummaryImageResult) {
     const url = URL.createObjectURL(result.blob);
@@ -249,6 +278,18 @@ export function WhatsAppModal({
                     }`
                   : ''}
               </p>
+              {mode === 'live_summary' && (
+                <label className="mt-3 flex items-center gap-2 text-sm font-bold text-slate-700">
+                  Choose report date
+                  <input
+                    type="date"
+                    value={selectedDate}
+                    onChange={(event) => setSelectedDate(event.target.value)}
+                    className="min-h-[40px] rounded-lg border border-slate-300 px-2 text-sm font-bold text-slate-900"
+                  />
+                  {loadingDate && <Loader2 className="w-4 h-4 animate-spin text-[#15803D]" aria-label="Loading report" />}
+                </label>
+              )}
             </div>
           </div>
 

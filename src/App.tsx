@@ -344,6 +344,18 @@ export default function App() {
     }
   }
 
+  async function handleDeleteItem(submission: SubmissionRecord, itemIndex: number) {
+    setSubmitError(null);
+    try {
+      const res = await fetch(`/api/entries/${submission.id}/items/${itemIndex}`, { method: 'DELETE' });
+      const data = await res.json() as { ok?: boolean; error?: string; updatedStock?: StockSummaryResponse };
+      if (!res.ok || !data.ok || !data.updatedStock) throw new Error(data.error || 'Could not delete medicine entry.');
+      setStockData(data.updatedStock);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Could not delete medicine entry.');
+    }
+  }
+
   function handleSaveFlowA() {
     if (selectedGroups.length === 0) return;
 
@@ -473,6 +485,13 @@ export default function App() {
     });
   }
 
+  const loadSummaryForDate = useCallback(async (date: string): Promise<StockSummaryResponse> => {
+    const response = await fetch(`/api/summary?date=${encodeURIComponent(date)}`, { cache: 'no-store' });
+    const data = await response.json() as StockSummaryResponse & { error?: string };
+    if (!response.ok) throw new Error(data.error || 'Could not load report for this date.');
+    return data;
+  }, []);
+
   return (
     <>
       <WizardShell
@@ -512,7 +531,7 @@ export default function App() {
         )}
 
         {step === 1 && showPreviousData && (
-          <PreviousDataView submissions={stockData?.recentSubmissions ?? []} onBack={() => setShowPreviousData(false)} onEdit={handleEditSubmission} onSaveInline={handleSaveInlineEdit} onDeleteEntry={handleDeleteEntry} />
+          <PreviousDataView submissions={stockData?.recentSubmissions ?? []} onBack={() => setShowPreviousData(false)} onEdit={handleEditSubmission} onSaveInline={handleSaveInlineEdit} onDeleteEntry={handleDeleteEntry} onDeleteItem={handleDeleteItem} />
         )}
 
         {step === 1 && !showPreviousData && !flow && (
@@ -541,7 +560,7 @@ export default function App() {
           }} />
         )}
 
-        {flow === 'manageMedicines' && step === 1 && <ManageMedicinesPage medicines={(databaseMedicines.length ? databaseMedicines.map((medicine) => ({ ...medicine, openingStock: 0, fromGodown: 0, batchUsage: 0, closingStock: 0 })) : [...stocks, ...MASTER_MEDICINES.filter((m) => !deletedMedicineNames.some((deleted) => deleted.toLowerCase() === m.name.toLowerCase()) && !stocks.some((s) => s.name.toLowerCase() === m.name.toLowerCase())).map((m) => ({ name: m.name, uom: customMedicineUnits[m.name] ?? m.uom, openingStock: 0, fromGodown: 0, batchUsage: 0, closingStock: 0 }))])} customNames={customMedicineNames} onBack={resetToHome} onSave={async (oldName, name, uom) => { const response = await fetch('/api/medicines', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ oldName, name, uom }) }); if (!response.ok) { setSubmitError('Could not save medicine. Please try again.'); return; } const data = await response.json() as { medicines: Array<{ name: string; uom: 'kg' | 'lit' }> }; setDatabaseMedicines(data.medicines); }} onDelete={async (name) => { const response = await fetch(`/api/medicines/${encodeURIComponent(name)}`, { method: 'DELETE' }); if (!response.ok) { setSubmitError('Could not delete medicine. Please try again.'); return; } const data = await response.json() as { medicines: Array<{ name: string; uom: 'kg' | 'lit' }> }; setDatabaseMedicines(data.medicines); }} />}
+        {flow === 'manageMedicines' && step === 1 && <ManageMedicinesPage medicines={(databaseMedicines.length ? databaseMedicines.map((medicine) => ({ ...medicine, openingStock: 0, fromGodown: 0, batchUsage: 0, closingStock: 0 })) : [...stocks, ...MASTER_MEDICINES.filter((m) => !deletedMedicineNames.some((deleted) => deleted.toLowerCase() === m.name.toLowerCase()) && !stocks.some((s) => s.name.toLowerCase() === m.name.toLowerCase())).map((m) => ({ name: m.name, uom: customMedicineUnits[m.name] ?? m.uom, openingStock: 0, fromGodown: 0, batchUsage: 0, closingStock: 0 }))])} customNames={customMedicineNames} onBack={resetToHome} onSave={async (oldName, name, uom) => { const response = await fetch('/api/medicines', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ oldName, name, uom }) }); if (!response.ok) { setSubmitError('Could not save medicine. Please try again.'); return; } const data = await response.json() as { medicines: Array<{ id?: string; name: string; uom: 'kg' | 'lit' }> }; setDatabaseMedicines(data.medicines); }} onDelete={async (id) => { if (!id) { setSubmitError('This medicine has no database ID. Refresh the page and try again.'); return; } const response = await fetch(`/api/medicines/${encodeURIComponent(id)}`, { method: 'DELETE' }); if (!response.ok) { setSubmitError('Could not delete medicine. Please try again.'); return; } const data = await response.json() as { medicines: Array<{ id?: string; name: string; uom: 'kg' | 'lit' }> }; setDatabaseMedicines(data.medicines); }} />}
 
         {flow === 'set' && (step === 2 || step === 3 || step === 4) && (
           <FlowASetWizard
@@ -732,6 +751,7 @@ export default function App() {
         stocks={stocks}
         liveSummaryText={stockData?.whatsappSummaryText ?? ''}
         reportDate={stockData?.kpis.reportDate ?? getISTDateString(0)}
+        onLoadSummary={loadSummaryForDate}
         onClose={() => setModalOpen(false)}
       />
     </>

@@ -331,10 +331,11 @@ export async function saveMedicine(oldName: string, name: string, uom: 'kg' | 'l
   return fetchMedicineCatalog();
 }
 
-export async function deleteMedicine(name: string): Promise<MedicineCatalogRecord[]> {
+export async function deleteMedicine(id: string): Promise<MedicineCatalogRecord[]> {
   const { url, key } = getSupabaseConfig();
   if (!url || !key) throw new Error('Medicine management needs the database connection.');
-  const res = await fetch(`${url}/rest/v1/medicines?name=eq.${encodeURIComponent(name)}`, { method: 'PATCH', headers: supabaseHeaders(key, true), body: JSON.stringify({ is_active: false }) });
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error('Invalid medicine id.');
+  const res = await fetch(`${url}/rest/v1/medicines?id=eq.${encodeURIComponent(id)}`, { method: 'PATCH', headers: supabaseHeaders(key, true), body: JSON.stringify({ is_active: false }) });
   if (!res.ok) throw new Error(`Medicine delete failed with HTTP ${res.status}`);
   return fetchMedicineCatalog();
 }
@@ -358,15 +359,23 @@ function buildSupabaseSummary(records: SubmissionRecord[]): StockSummaryResponse
   return summary;
 }
 
-async function fetchSupabaseSummary(): Promise<StockSummaryResponse> {
+async function fetchSupabaseSummary(reportDateFilter?: string): Promise<StockSummaryResponse> {
   const { url, key } = getSupabaseConfig();
   const res = await fetch(`${url}/rest/v1/inventory_entries?select=*&order=created_at.desc`, { headers: supabaseHeaders(key) });
   if (!res.ok) throw new Error(`Supabase read failed with HTTP ${res.status}`);
   const rows = (await res.json()) as Array<{ id: string; entry_date: string; entry_type: EntryType; created_at: string; completed_sets: BatchGroupLabel[]; transfer_direction?: 'in' | 'out'; items: MedicineSubmissionItem[] }>;
   const records: SubmissionRecord[] = rows.map((row) => ({ id: row.id, timestampIST: row.created_at, entryType: row.entry_type, entryDate: row.entry_date, rowsAppended: 1, completedSets: row.completed_sets ?? [], transferDirection: row.transfer_direction, items: (row.items ?? []).map((item) => ({ ...item, uom: getMedicineUom(item.medicineName) })), totalFromGodown: roundQty((row.items ?? []).reduce((sum, item) => sum + item.fromGodown, 0)), totalBatchUsage: roundQty((row.items ?? []).reduce((sum, item) => sum + item.totalBatchUsage, 0)), whatsappText: '' }));
   for (const record of records) record.whatsappText = formatSubmissionWhatsApp(record);
-  const summary = buildSupabaseSummary(records);
+  const summary = buildSupabaseSummary(reportDateFilter ? records.filter((record) => record.entryDate === reportDateFilter) : records);
   return summary;
+}
+
+export async function fetchStockSummaryForDate(reportDate: string): Promise<StockSummaryResponse> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(reportDate)) throw new Error('Invalid report date.');
+  const supabase = getSupabaseConfig();
+  if (supabase.url && supabase.key) return fetchSupabaseSummary(reportDate);
+  const summary = await fetchStockSummary();
+  return { ...summary, kpis: { ...summary.kpis, reportDate } };
 }
 
 export async function fetchStockSummary(): Promise<StockSummaryResponse> {
@@ -471,6 +480,22 @@ export async function deleteInventoryEntry(id: string): Promise<StockSummaryResp
   if (!supabase.url || !supabase.key) throw new Error('Delete is available only with the database connection.');
   const res = await fetch(`${supabase.url}/rest/v1/inventory_entries?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE', headers: supabaseHeaders(supabase.key, true) });
   if (!res.ok) throw new Error(`Delete failed with HTTP ${res.status}`);
+  return fetchSupabaseSummary();
+}
+
+export async function deleteInventoryItem(entryId: string, itemIndex: number): Promise<StockSummaryResponse> {
+  if (!/^[0-9a-f-]{36}$/i.test(entryId) || !Number.isInteger(itemIndex) || itemIndex < 0) throw new Error('Invalid medicine entry.');
+  const supabase = getSupabaseConfig();
+  if (!supabase.url || !supabase.key) throw new Error('Delete is available only with the database connection.');
+  const read = await fetch(`${supabase.url}/rest/v1/inventory_entries?id=eq.${encodeURIComponent(entryId)}&select=id,items`, { headers: supabaseHeaders(supabase.key) });
+  if (!read.ok) throw new Error(`Medicine entry read failed with HTTP ${read.status}`);
+  const rows = (await read.json()) as Array<{ id: string; items: MedicineSubmissionItem[] }>;
+  const row = rows[0];
+  if (!row || itemIndex >= row.items.length) throw new Error('Medicine entry was not found.');
+  const items = row.items.filter((_, index) => index !== itemIndex);
+  if (items.length === 0) return deleteInventoryEntry(entryId);
+  const update = await fetch(`${supabase.url}/rest/v1/inventory_entries?id=eq.${encodeURIComponent(entryId)}`, { method: 'PATCH', headers: supabaseHeaders(supabase.key, true), body: JSON.stringify({ items }) });
+  if (!update.ok) throw new Error(`Medicine entry delete failed with HTTP ${update.status}`);
   return fetchSupabaseSummary();
 }
 
