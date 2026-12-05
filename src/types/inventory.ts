@@ -39,6 +39,7 @@ export interface MedicineMaster {
 }
 
 export interface MedicineStockItem {
+  id?: string;
   name: string;
   uom: Uom;
   openingStock: number;
