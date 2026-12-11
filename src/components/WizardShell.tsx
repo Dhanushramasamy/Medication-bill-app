@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { ArrowLeft, MessageSquareShare } from 'lucide-react';
+import { formatDisplayDate } from '../lib/sheetSchema';
 
 interface WizardShellProps {
   step: number;
@@ -9,6 +10,8 @@ interface WizardShellProps {
   onBack: () => void;
   onHome: () => void;
   onOpenWhatsAppSummary: () => void;
+  entryDate?: string;
+  onChangeEntryDate?: (date: string) => void;
   children: ReactNode;
 }
 
@@ -20,6 +23,8 @@ export function WizardShell({
   onBack,
   onHome,
   onOpenWhatsAppSummary,
+  entryDate,
+  onChangeEntryDate,
   children,
 }: WizardShellProps) {
   const showProgress = step >= 1 && step <= totalSteps;
@@ -86,6 +91,29 @@ export function WizardShell({
           </div>
         )}
       </header>
+
+      {entryDate && onChangeEntryDate && (
+        <div className="bg-emerald-50 border-b border-emerald-200">
+          <div className="max-w-xl mx-auto px-4 sm:px-6 py-3 flex items-center gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-bold uppercase tracking-wide text-emerald-800">Entry date</div>
+              <div className="text-lg font-extrabold text-slate-950 truncate">{formatDisplayDate(entryDate)}</div>
+            </div>
+            <label className="shrink-0 text-sm font-bold text-emerald-900">
+              Change
+              <input
+                aria-label="Change entry date"
+                type="date"
+                value={entryDate}
+                onChange={(event) => onChangeEntryDate(event.target.value)}
+                onInput={(event) => onChangeEntryDate(event.currentTarget.value)}
+                max={new Date().toISOString().slice(0, 10)}
+                className="ml-2 min-h-[40px] rounded-lg border border-emerald-300 bg-white px-2 font-bold text-slate-950"
+              />
+            </label>
+          </div>
+        </div>
+      )}
 
       {/* Single-Focus Wizard Content */}
       <main className="flex-1 w-full max-w-xl mx-auto px-4 sm:px-6 py-6 sm:py-8">

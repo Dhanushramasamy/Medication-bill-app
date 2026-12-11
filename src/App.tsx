@@ -35,9 +35,8 @@ import {
 } from './components/FlowCGodownWizard';
 import { WizardSuccessScreen } from './components/WizardSuccessScreen';
 import { WhatsAppModal } from './components/WhatsAppModal';
-import { PreviousDataView } from './components/PreviousDataView';
-import { AddMedicinePage } from './components/AddMedicinePage';
-import { ManageMedicinesPage } from './components/ManageMedicinesPage';
+import { PreviousDataPage } from './components/PreviousDataPage';
+import { MedicineManagementPage } from './components/MedicineManagementPage';
 
 let idSeq = 1;
 function nextId(prefix: string): string {
@@ -127,6 +126,7 @@ export default function App() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [lastSubmission, setLastSubmission] =
     useState<SubmissionRecord | null>(null);
+  // Used only when the current entry flow pre-fills an existing medicine.
   const [editingSubmission, setEditingSubmission] = useState<SubmissionRecord | null>(null);
   const [showPreviousData, setShowPreviousData] = useState(false);
 
@@ -209,7 +209,6 @@ export default function App() {
     setGodownDirection(null);
     setGodownLines([createEmptyGodownLine()]);
     setEditingSubmission(null);
-    setShowPreviousData(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -223,40 +222,56 @@ export default function App() {
     }
   }
 
+  function hasDraftValues() {
+    return setLines.some((line) => line.medicineName.trim() || Object.values(line.quantities).some(Boolean)) ||
+      queuedMedEntries.some((entry) => entry.medicineName.trim() || Object.values(entry.batches).some(Boolean)) ||
+      currentMedEntry.medicineName.trim() !== '' || Object.values(currentMedEntry.batches).some(Boolean) ||
+      godownLines.some((line) => line.medicineName.trim() || line.quantity.trim());
+  }
+
+  function handleChangeEntryDate(nextDate: string) {
+    if (!nextDate || nextDate === entryDate) return;
+    if (hasDraftValues() && !window.confirm(`You have entered values for ${entryDate}. Change the entry date? Unsaved values will be cleared.`)) return;
+    setEntryDate(nextDate);
+    setEntryType(nextDate === getISTDateString(0) ? "Today's Entry" : 'Missed / Past Date Entry');
+    if (hasDraftValues()) resetToHome();
+  }
+
   function handleSelectFlow(nextFlow: WizardFlowId) {
     setSubmitError(null);
     setFlow(nextFlow);
     // Medicine management is a page, not a wizard step.
-    setStep(nextFlow === 'manageMedicines' || nextFlow === 'addMedicine' ? 1 : 2);
+    setStep(nextFlow === 'manageMedicines' ? 1 : 2);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  function handleEditSubmission(submission: SubmissionRecord) {
-    setShowPreviousData(false);
-    setEditingSubmission(submission);
-    setEntryType(submission.entryType);
-    setEntryDate(submission.entryDate);
-    setFlow('medicine');
-    const entries = submission.items.map((item) => {
-      const batches = createEmptyBatchUsage();
-      for (const key of Object.keys(batches) as BatchKey[]) {
-        batches[key] = Number(item.batches?.[key] ?? 0) || 0;
-      }
-      return {
-        id: nextId('edit'),
-        medicineName: item.medicineName,
-        overrideEnabled: item.openingOverride !== null,
-        overrideValue:
-          item.openingOverride === null ? '' : String(item.openingOverride),
-        batches: Object.fromEntries(
-          Object.entries(batches).map(([key, value]) => [key, value ? String(value) : ''])
-        ) as MedicineWizardEntry['batches'],
-      };
-    });
-    setQueuedMedEntries(entries.slice(0, -1));
-    setCurrentMedEntry(entries[entries.length - 1] ?? createEmptyMedEntry());
-    setStep(3);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+  async function handleDeleteEntry(submission: SubmissionRecord) {
+    if (!window.confirm('Delete this complete entry?')) return;
+    const res = await fetch(`/api/entries/${submission.id}`, { method: 'DELETE' });
+    const data = await res.json() as { ok?: boolean; error?: string; updatedStock?: StockSummaryResponse };
+    if (!res.ok || !data.ok || !data.updatedStock) { setSubmitError(data.error || 'Could not delete entry.'); return; }
+    setStockData(data.updatedStock);
+  }
+
+  async function handleDeleteItem(submission: SubmissionRecord, itemIndex: number) {
+    if (!window.confirm('Delete this medicine?')) return;
+    const res = await fetch(`/api/entries/${submission.id}/items/${itemIndex}`, { method: 'DELETE' });
+    const data = await res.json() as { ok?: boolean; error?: string; updatedStock?: StockSummaryResponse };
+    if (!res.ok || !data.ok || !data.updatedStock) { setSubmitError(data.error || 'Could not delete medicine.'); return; }
+    setStockData(data.updatedStock);
+  }
+
+  function handleMoveSubmission(submission: SubmissionRecord, date: string) {
+    if (!window.confirm(`Move this entry to ${date}?`)) return;
+    void submitPayload({ entryType: submission.entryType, entryDate: date, completedSets: submission.completedSets, transferDirection: submission.transferDirection, items: submission.items.map((item) => ({ medicineName: item.medicineName, openingOverride: item.openingOverride, batches: item.batches, fromGodown: item.fromGodown })), editId: submission.id });
+  }
+
+  async function handleSavePreviousEdit(submission: SubmissionRecord, items: SubmissionRecord['items']) {
+    setSubmitError(null);
+    const res = await fetch('/api/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entryType: submission.entryType, entryDate: submission.entryDate, completedSets: submission.completedSets, transferDirection: submission.transferDirection, editId: submission.id, items: items.map((item) => ({ medicineName: item.medicineName, openingOverride: item.openingOverride, batches: item.batches, fromGodown: item.fromGodown })) }) });
+    const data = await res.json() as SubmitResponse & { error?: string };
+    if (!res.ok || !data.ok) { setSubmitError(data.error || 'Could not save changes.'); return; }
+    setStockData(data.updatedStock);
   }
 
   function handleToggleGroup(group: BatchGroupLabel) {
@@ -332,35 +347,10 @@ export default function App() {
     }
   }
 
-  async function handleDeleteEntry(submission: SubmissionRecord) {
-    setSubmitError(null);
-    try {
-      const res = await fetch(`/api/entries/${submission.id}`, { method: 'DELETE' });
-      const data = await res.json() as { ok?: boolean; error?: string; updatedStock?: StockSummaryResponse };
-      if (!res.ok || !data.ok || !data.updatedStock) throw new Error(data.error || 'Could not delete entry.');
-      setStockData(data.updatedStock);
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Could not delete entry.');
-    }
-  }
-
-  async function handleDeleteItem(submission: SubmissionRecord, itemIndex: number) {
-    setSubmitError(null);
-    try {
-      const res = await fetch(`/api/entries/${submission.id}/items/${itemIndex}`, { method: 'DELETE' });
-      const data = await res.json() as { ok?: boolean; error?: string; updatedStock?: StockSummaryResponse };
-      if (!res.ok || !data.ok || !data.updatedStock) throw new Error(data.error || 'Could not delete medicine entry.');
-      setStockData(data.updatedStock);
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Could not delete medicine entry.');
-    }
-  }
-
   function handleSaveFlowA() {
     if (selectedGroups.length === 0) return;
 
-    const effectiveDate =
-      entryType === "Today's Entry" ? getISTDateString(0) : entryDate;
+    const effectiveDate = entryDate;
 
     const orderedGroups = BATCH_FIELDS.map((f) => f.label).filter((lbl) =>
       selectedGroups.includes(lbl)
@@ -398,8 +388,7 @@ export default function App() {
 
     if (allEntries.length === 0) return;
 
-    const effectiveDate =
-      entryType === "Today's Entry" ? getISTDateString(0) : entryDate;
+    const effectiveDate = entryDate;
 
     const payload: SubmitPayload = {
       entryType,
@@ -430,8 +419,7 @@ export default function App() {
   function handleSaveFlowC() {
     if (!godownDirection) return;
     const sign = godownDirection === 'in' ? 1 : -1;
-    const effectiveDate =
-      entryType === "Today's Entry" ? getISTDateString(0) : entryDate;
+    const effectiveDate = entryDate;
 
     const payload: SubmitPayload = {
       entryType,
@@ -457,34 +445,6 @@ export default function App() {
       ? 'Godown Transfer'
       : undefined;
 
-  function handleSaveInlineEdit(
-    submission: SubmissionRecord,
-    itemIndex: number,
-    editedItem: SubmissionRecord['items'][number]
-  ) {
-    const items = submission.items.map((item, index) =>
-      index === itemIndex
-        ? {
-            medicineName: editedItem.medicineName,
-            openingOverride: editedItem.openingOverride,
-            batches: editedItem.batches,
-            fromGodown: editedItem.fromGodown,
-          }
-        : {
-            medicineName: item.medicineName,
-            openingOverride: item.openingOverride,
-            batches: item.batches,
-            fromGodown: item.fromGodown,
-          }
-    );
-    void submitPayload({
-      entryType: submission.entryType,
-      entryDate: submission.entryDate,
-      items,
-      editId: submission.id,
-    });
-  }
-
   const loadSummaryForDate = useCallback(async (date: string): Promise<StockSummaryResponse> => {
     const response = await fetch(`/api/summary?date=${encodeURIComponent(date)}`, { cache: 'no-store' });
     const data = await response.json() as StockSummaryResponse & { error?: string };
@@ -506,6 +466,10 @@ export default function App() {
           setModalMode('live_summary');
           setModalOpen(true);
         }}
+        // The home page already has one clear date selector. Show the compact
+        // confirmation banner only after the user opens an entry flow.
+        entryDate={flow ? entryDate : undefined}
+        onChangeEntryDate={flow ? handleChangeEntryDate : undefined}
       >
         {loadError && (
           <div
@@ -530,9 +494,18 @@ export default function App() {
           </div>
         )}
 
-        {step === 1 && showPreviousData && (
-          <PreviousDataView submissions={stockData?.recentSubmissions ?? []} onBack={() => setShowPreviousData(false)} onEdit={handleEditSubmission} onSaveInline={handleSaveInlineEdit} onDeleteEntry={handleDeleteEntry} onDeleteItem={handleDeleteItem} />
+        {step === 1 && showPreviousData && !flow && (
+          <PreviousDataPage
+            submissions={stockData?.recentSubmissions ?? []}
+            date={entryDate}
+            onDateChange={setEntryDate}
+            onBack={() => setShowPreviousData(false)}
+            onSaveEdit={handleSavePreviousEdit}
+            onDeleteItem={handleDeleteItem}
+          />
         )}
+
+        {flow === 'manageMedicines' && step === 1 && <MedicineManagementPage medicines={databaseMedicines} onBack={resetToHome} onRefresh={() => { void fetch('/api/medicines').then((response) => response.json()).then((data: { medicines: typeof databaseMedicines }) => setDatabaseMedicines(data.medicines)); }} />}
 
         {step === 1 && !showPreviousData && !flow && (
           <Step1Home
@@ -549,18 +522,6 @@ export default function App() {
             onOpenPreviousData={() => setShowPreviousData(true)}
           />
         )}
-
-        {flow === 'addMedicine' && step === 1 && (
-          <AddMedicinePage onBack={resetToHome} onManage={() => { setFlow('manageMedicines'); setStep(1); }} onSave={(name, uom) => {
-            if (stocks.some((item) => item.name.toLowerCase() === name.toLowerCase())) { setSubmitError(`${name} is already in the medicine list.`); return; }
-            const nextNames = [...customMedicineNames, name]; const nextUnits = { ...customMedicineUnits, [name]: uom };
-            setCustomMedicineNames(nextNames); setCustomMedicineUnits(nextUnits);
-            localStorage.setItem('nsr-custom-medicines', JSON.stringify(nextNames)); localStorage.setItem('nsr-custom-medicine-units', JSON.stringify(nextUnits));
-            resetToHome();
-          }} />
-        )}
-
-        {flow === 'manageMedicines' && step === 1 && <ManageMedicinesPage medicines={(databaseMedicines.length ? databaseMedicines.map((medicine) => ({ ...medicine, openingStock: 0, fromGodown: 0, batchUsage: 0, closingStock: 0 })) : [...stocks, ...MASTER_MEDICINES.filter((m) => !deletedMedicineNames.some((deleted) => deleted.toLowerCase() === m.name.toLowerCase()) && !stocks.some((s) => s.name.toLowerCase() === m.name.toLowerCase())).map((m) => ({ name: m.name, uom: customMedicineUnits[m.name] ?? m.uom, openingStock: 0, fromGodown: 0, batchUsage: 0, closingStock: 0 }))])} customNames={customMedicineNames} onBack={resetToHome} onSave={async (oldName, name, uom) => { const response = await fetch('/api/medicines', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ oldName, name, uom }) }); if (!response.ok) { setSubmitError('Could not save medicine. Please try again.'); return; } const data = await response.json() as { medicines: Array<{ id?: string; name: string; uom: 'kg' | 'lit' }> }; setDatabaseMedicines(data.medicines); }} onDelete={async (id) => { if (!id) { setSubmitError('This medicine has no database ID. Refresh the page and try again.'); return; } const response = await fetch(`/api/medicines/${encodeURIComponent(id)}`, { method: 'DELETE' }); if (!response.ok) { setSubmitError('Could not delete medicine. Please try again.'); return; } const data = await response.json() as { medicines: Array<{ id?: string; name: string; uom: 'kg' | 'lit' }> }; setDatabaseMedicines(data.medicines); }} />}
 
         {flow === 'set' && (step === 2 || step === 3 || step === 4) && (
           <FlowASetWizard
@@ -645,7 +606,6 @@ export default function App() {
                 batches: Object.fromEntries(Object.entries(batches).map(([key, value]) => [key, value ? String(value) : ''])) as MedicineWizardEntry['batches'],
               });
             }}
-            onAddNewMedicine={() => { setFlow('addMedicine'); setStep(1); }}
             onUpdateCurrent={(patch) => {
               setSubmitError(null);
               setCurrentMedEntry((prev) => ({ ...prev, ...patch }));

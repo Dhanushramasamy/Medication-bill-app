@@ -38,7 +38,6 @@ interface FlowBMedicineWizardProps {
   submitting: boolean;
   submitError: string | null;
   onSelectMedicine: (medicineName: string) => void;
-  onAddNewMedicine: () => void;
   onUpdateCurrent: (patch: Partial<MedicineWizardEntry>) => void;
   onUpdateCurrentBatch: (key: BatchKey, value: string) => void;
   onQueueAndAddAnother: () => void;
@@ -59,7 +58,6 @@ export function FlowBMedicineWizard({
   submitting,
   submitError,
   onSelectMedicine,
-  onAddNewMedicine,
   onUpdateCurrent,
   onUpdateCurrentBatch,
   onQueueAndAddAnother,
@@ -166,10 +164,6 @@ export function FlowBMedicineWizard({
             </button>
           )}
         </div>
-
-        <button type="button" onClick={onAddNewMedicine} className="w-full min-h-[48px] rounded-2xl border-2 border-dashed border-[#15803D] text-[#166534] font-bold hover:bg-emerald-50 cursor-pointer">
-          + Add new medicine
-        </button>
 
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden max-h-[380px] overflow-y-auto divide-y divide-slate-100">
           {filteredStocks.length === 0 ? (
