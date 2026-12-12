@@ -17,6 +17,7 @@ import {
   deleteMedicine,
   fetchStockSummaryForDate,
 } from './src/server/stockService.ts';
+import { addGrinding, addLoad, addMaterial, fetchMaterials } from './src/server/materialService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -48,6 +49,22 @@ async function startServer() {
     try { res.json(await fetchStockSummaryForDate(String(req.query.date ?? ''))); }
     catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to load report.' }); }
   });
+
+  app.get('/api/export/medication', async (_req, res) => {
+    try {
+      const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+      const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || '';
+      if (!url || !key) throw new Error('Supabase connection is missing.');
+      const response = await fetch(`${url}/rest/v1/inventory_entries?select=*&order=entry_date.asc,created_at.asc`, { headers: { apikey: key, Authorization: `Bearer ${key}` } });
+      if (!response.ok) throw new Error(`Medication export read failed with HTTP ${response.status}.`);
+      res.json({ entries: await response.json() });
+    } catch (err) { res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to export medication entries.' }); }
+  });
+
+  app.get('/api/materials', async (_req, res) => { try { res.json(await fetchMaterials()); } catch (err) { res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to load materials.' }); } });
+  app.post('/api/materials/catalog', async (req, res) => { try { res.json({ material: await addMaterial(String(req.body?.name ?? '')) }); } catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to add material.' }); } });
+  app.post('/api/materials/loads', async (req, res) => { try { res.json(await addLoad(req.body)); } catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to save load.' }); } });
+  app.post('/api/materials/grinding', async (req, res) => { try { res.json(await addGrinding(req.body)); } catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to save grinding entry.' }); } });
 
   app.post('/api/medicines', async (req, res) => {
     try { res.json({ medicines: await saveMedicine(String(req.body?.oldName ?? ''), String(req.body?.name ?? ''), req.body?.uom === 'lit' ? 'lit' : 'kg') }); }

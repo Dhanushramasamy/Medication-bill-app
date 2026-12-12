@@ -2,7 +2,7 @@ import { ArrowLeftRight, Calendar, ChevronRight, History, Layers, RefreshCw, Set
 import { formatDisplayDate, formatQty, getISTDateString } from '../lib/sheetSchema';
 import type { EntryType, KpiSummary } from '../types/inventory';
 
-export type WizardFlowId = 'set' | 'medicine' | 'godown' | 'manageMedicines';
+export type WizardFlowId = 'set' | 'medicine' | 'godown' | 'manageMedicines' | 'materials';
 
 interface Step1HomeProps { entryType: EntryType; entryDate: string; kpis: KpiSummary | null; loadingStock: boolean; refreshingStock: boolean; completedSetsCount: number; onChangeDateMode: (mode: 'today' | 'past') => void; onChangeEntryDate: (date: string) => void; onRefreshStock: () => void; onSelectFlow: (flow: WizardFlowId) => void; onOpenPreviousData: () => void; }
 

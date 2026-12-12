@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { AlertTriangle, RefreshCw, LockKeyhole, Pill, Truck } from 'lucide-react';
 import { getMedicineUom, MASTER_MEDICINES } from './data/medicines';
 import {
   BATCH_FIELDS,
@@ -37,6 +37,7 @@ import { WizardSuccessScreen } from './components/WizardSuccessScreen';
 import { WhatsAppModal } from './components/WhatsAppModal';
 import { PreviousDataPage } from './components/PreviousDataPage';
 import { MedicineManagementPage } from './components/MedicineManagementPage';
+import { MaterialsPage } from './components/MaterialsPage';
 
 let idSeq = 1;
 function nextId(prefix: string): string {
@@ -94,6 +95,10 @@ export default function App() {
   // Wizard Navigation State
   const [flow, setFlow] = useState<WizardFlowId | null>(null);
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+  const [accessGranted, setAccessGranted] = useState(false);
+  const [accessPassword, setAccessPassword] = useState('');
+  const [accessError, setAccessError] = useState('');
+  const [section, setSection] = useState<'choose' | 'medication' | 'materials'>('choose');
 
   // Step 1 Date State
   const [entryType, setEntryType] = useState<EntryType>("Today's Entry");
@@ -241,7 +246,7 @@ export default function App() {
     setSubmitError(null);
     setFlow(nextFlow);
     // Medicine management is a page, not a wizard step.
-    setStep(nextFlow === 'manageMedicines' ? 1 : 2);
+    setStep(nextFlow === 'manageMedicines' || nextFlow === 'materials' ? 1 : 2);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -452,6 +457,16 @@ export default function App() {
     return data;
   }, []);
 
+  if (!accessGranted) {
+    return <div className="min-h-screen bg-slate-50 flex items-center justify-center p-5"><div className="w-full max-w-xl bg-white rounded-3xl border border-slate-200 p-7 shadow-sm space-y-5"><div className="w-16 h-16 rounded-2xl bg-green-50 flex items-center justify-center"><LockKeyhole className="w-8 h-8 text-[#15803D]" /></div><div><h1 className="text-3xl font-extrabold text-slate-950">NSR Poultry Farm</h1><p className="text-lg text-slate-600 mt-1">Enter the password to open the app.</p></div><input autoFocus type="password" value={accessPassword} onChange={e => setAccessPassword(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { if (accessPassword === 'raja123') { setAccessGranted(true); setAccessError(''); } else setAccessError('Wrong password. Try again.'); } }} placeholder="Password" className="input" />{accessError && <p className="text-red-700 font-bold">{accessError}</p>}<button type="button" onClick={() => { if (accessPassword === 'raja123') { setAccessGranted(true); setAccessError(''); } else setAccessError('Wrong password. Try again.'); }} className="button-primary w-full">Open app</button></div></div>;
+  }
+
+  if (section === 'choose') {
+    return <div className="min-h-screen bg-slate-50 flex items-center justify-center p-5"><div className="w-full max-w-2xl space-y-6"><div className="text-center"><h1 className="text-4xl font-extrabold text-slate-950">What do you want to open?</h1><p className="text-lg text-slate-600 mt-2">Choose one section.</p></div><div className="grid gap-4 sm:grid-cols-2"><button type="button" onClick={() => setSection('medication')} className="min-h-[180px] rounded-3xl border border-slate-200 bg-white p-6 text-left hover:border-[#15803D] cursor-pointer"><div className="w-14 h-14 rounded-2xl bg-green-50 flex items-center justify-center mb-5"><Pill className="w-8 h-8 text-[#15803D]" /></div><h2 className="text-2xl font-extrabold">Medication tracking</h2><p className="text-base text-slate-600 mt-2">Track medicine stock and daily use.</p></button><button type="button" onClick={() => setSection('materials')} className="min-h-[180px] rounded-3xl border border-slate-200 bg-white p-6 text-left hover:border-[#15803D] cursor-pointer"><div className="w-14 h-14 rounded-2xl bg-green-50 flex items-center justify-center mb-5"><Truck className="w-8 h-8 text-[#15803D]" /></div><h2 className="text-2xl font-extrabold">Materials tracking</h2><p className="text-base text-slate-600 mt-2">Track lorry loads and grinding materials.</p></button></div></div></div>;
+  }
+
+  if (section === 'materials') return <div className="min-h-screen bg-slate-50 p-5"><div className="max-w-2xl mx-auto"><MaterialsPage onBack={() => setSection('choose')} /></div></div>;
+
   return (
     <>
       <WizardShell
@@ -506,6 +521,8 @@ export default function App() {
         )}
 
         {flow === 'manageMedicines' && step === 1 && <MedicineManagementPage medicines={databaseMedicines} onBack={resetToHome} onRefresh={() => { void fetch('/api/medicines').then((response) => response.json()).then((data: { medicines: typeof databaseMedicines }) => setDatabaseMedicines(data.medicines)); }} />}
+
+        {flow === 'materials' && step === 1 && <MaterialsPage onBack={resetToHome} />}
 
         {step === 1 && !showPreviousData && !flow && (
           <Step1Home
