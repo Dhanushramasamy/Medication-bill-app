@@ -15,11 +15,11 @@ import {
   submitInventoryEntries,
 } from '../src/server/stockService.ts';
 
-type Request = { method?: string; query: Record<string, string | string[] | undefined>; body?: unknown };
+type Request = { method?: string; url?: string; query: Record<string, string | string[] | undefined>; body?: unknown };
 type Response = { status: (code: number) => Response; json: (value: unknown) => void };
 
 function message(error: unknown, fallback: string) { return error instanceof Error ? error.message : fallback; }
-function pathParts(req: Request) { const value = req.query.path; return (Array.isArray(value) ? value : value ? [value] : []).map(String); }
+function pathParts(req: Request) { const value = req.query.path; if (value) return (Array.isArray(value) ? value : [value]).map(String); return (req.url ?? '').split('?')[0].split('/').filter(Boolean).slice(1); }
 
 export default async function handler(req: Request, res: Response) {
   const path = pathParts(req).join('/');
