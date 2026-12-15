@@ -187,8 +187,16 @@ export default function App() {
   const stocks = useMemo(() => {
     const base = (stockData?.stocks ?? FALLBACK_STOCKS).filter((item) => !deletedMedicineNames.some((name) => name.toLowerCase() === item.name.toLowerCase())).map((item) => ({ ...item, uom: customMedicineUnits[item.name] ?? item.uom }));
     const known = new Set(base.map((item) => item.name.toLowerCase()));
-    return [...base, ...customMedicineNames.filter((name) => !deletedMedicineNames.some((deleted) => deleted.toLowerCase() === name.toLowerCase())).filter((name) => !known.has(name.toLowerCase())).map((name) => ({ name, uom: customMedicineUnits[name] ?? getMedicineUom(name), openingStock: 0, fromGodown: 0, batchUsage: 0, closingStock: 0 }))];
-  }, [stockData, customMedicineNames, customMedicineUnits, deletedMedicineNames]);
+    const catalogItems = databaseMedicines
+      .filter((medicine) => !deletedMedicineNames.some((deleted) => deleted.toLowerCase() === medicine.name.toLowerCase()))
+      .filter((medicine) => !known.has(medicine.name.toLowerCase()))
+      .map((medicine) => ({ name: medicine.name, uom: medicine.uom, openingStock: 0, fromGodown: 0, batchUsage: 0, closingStock: 0 }));
+    const customItems = customMedicineNames
+      .filter((name) => !deletedMedicineNames.some((deleted) => deleted.toLowerCase() === name.toLowerCase()))
+      .filter((name) => !known.has(name.toLowerCase()) && !catalogItems.some((item) => item.name.toLowerCase() === name.toLowerCase()))
+      .map((name) => ({ name, uom: customMedicineUnits[name] ?? getMedicineUom(name), openingStock: 0, fromGodown: 0, batchUsage: 0, closingStock: 0 }));
+    return [...base, ...catalogItems, ...customItems];
+  }, [stockData, databaseMedicines, customMedicineNames, customMedicineUnits, deletedMedicineNames]);
 
   const stockByName = useMemo(() => {
     const map = new Map<string, MedicineStockItem>();
