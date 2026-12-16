@@ -1,21 +1,24 @@
 import type { ReactNode } from 'react';
 import { ArrowLeft, MessageSquareShare } from 'lucide-react';
-import { formatDisplayDate } from '../lib/sheetSchema';
+import { EntryDateBanner } from './SharedFlowUI';
 
 interface WizardShellProps {
+  title?: string;
   step: number;
   totalSteps: number;
   flowTitle?: string;
   canGoBack: boolean;
   onBack: () => void;
   onHome: () => void;
-  onOpenWhatsAppSummary: () => void;
+  onOpenWhatsAppSummary?: () => void;
+  showShare?: boolean;
   entryDate?: string;
   onChangeEntryDate?: (date: string) => void;
   children: ReactNode;
 }
 
 export function WizardShell({
+  title = 'NSR Medicine Mill',
   step,
   totalSteps,
   flowTitle,
@@ -23,6 +26,7 @@ export function WizardShell({
   onBack,
   onHome,
   onOpenWhatsAppSummary,
+  showShare = true,
   entryDate,
   onChangeEntryDate,
   children,
@@ -40,10 +44,10 @@ export function WizardShell({
             onClick={onHome}
             className="text-left text-base sm:text-lg font-bold tracking-tight text-slate-950 whitespace-nowrap truncate min-w-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] rounded-md"
           >
-            NSR Medicine Mill
+            {title}
           </button>
 
-          <button type="button" onClick={onOpenWhatsAppSummary} className="min-h-[44px] px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-[#15803D] border border-emerald-200 text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"><MessageSquareShare className="w-4 h-4" aria-hidden="true" /><span>Share</span></button>
+          {showShare && <button type="button" onClick={onOpenWhatsAppSummary} className="min-h-[44px] px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-[#15803D] border border-emerald-200 text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"><MessageSquareShare className="w-4 h-4" aria-hidden="true" /><span>Share</span></button>}
         </div>
 
         {/* Clean Step Progress Bar */}
@@ -92,28 +96,7 @@ export function WizardShell({
         )}
       </header>
 
-      {entryDate && onChangeEntryDate && (
-        <div className="bg-emerald-50 border-b border-emerald-200">
-          <div className="max-w-xl mx-auto px-4 sm:px-6 py-3 flex items-center gap-3">
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-bold uppercase tracking-wide text-emerald-800">Entry date</div>
-              <div className="text-lg font-extrabold text-slate-950 truncate">{formatDisplayDate(entryDate)}</div>
-            </div>
-            <label className="shrink-0 text-sm font-bold text-emerald-900">
-              Change
-              <input
-                aria-label="Change entry date"
-                type="date"
-                value={entryDate}
-                onChange={(event) => onChangeEntryDate(event.target.value)}
-                onInput={(event) => onChangeEntryDate(event.currentTarget.value)}
-                max={new Date().toISOString().slice(0, 10)}
-                className="ml-2 min-h-[40px] rounded-lg border border-emerald-300 bg-white px-2 font-bold text-slate-950"
-              />
-            </label>
-          </div>
-        </div>
-      )}
+      {entryDate && onChangeEntryDate && <EntryDateBanner date={entryDate} onChange={onChangeEntryDate} />}
 
       {/* Single-Focus Wizard Content */}
       <main className="flex-1 w-full max-w-xl mx-auto px-4 sm:px-6 py-6 sm:py-8">

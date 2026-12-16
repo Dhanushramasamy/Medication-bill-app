@@ -38,6 +38,7 @@ import { WhatsAppModal } from './components/WhatsAppModal';
 import { PreviousDataPage } from './components/PreviousDataPage';
 import { MedicineManagementPage } from './components/MedicineManagementPage';
 import { MaterialsPage } from './components/MaterialsPage';
+import { BackToSections } from './components/SharedFlowUI';
 
 let idSeq = 1;
 function nextId(prefix: string): string {
@@ -85,6 +86,7 @@ export default function App() {
   const [databaseMedicines, setDatabaseMedicines] = useState<Array<{ name: string; uom: 'kg' | 'lit' }>>([]);
   const [loadingStock, setLoadingStock] = useState(true);
   const [refreshingStock, setRefreshingStock] = useState(false);
+  const [dataRevision, setDataRevision] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [customMedicineNames, setCustomMedicineNames] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem('nsr-custom-medicines') ?? '[]'); } catch { return []; }
@@ -160,6 +162,7 @@ export default function App() {
         throw new Error(data.error || `Request failed (${res.status})`);
       }
       setStockData(data);
+      setDataRevision((value) => value + 1);
     } catch (err) {
       setLoadError(
         err instanceof Error
@@ -176,13 +179,20 @@ export default function App() {
     void loadStock(false);
   }, [loadStock]);
 
-  useEffect(() => {
-    void fetch('/api/medicines').then(async (response) => {
+  const loadMedicines = useCallback(async () => {
+    const response = await fetch('/api/medicines', { cache: 'no-store' });
       if (!response.ok) throw new Error('Unable to load medicine list.');
       const data = await response.json() as { medicines: Array<{ name: string; uom: 'kg' | 'lit' }> };
       setDatabaseMedicines(data.medicines);
-    }).catch(() => { /* The local list remains available until the database table is created. */ });
   }, []);
+
+  const refreshAllData = useCallback(async () => {
+    await Promise.all([loadStock(true), loadMedicines()]);
+  }, [loadMedicines, loadStock]);
+
+  useEffect(() => {
+    void loadMedicines().catch(() => { /* The local list remains available until the database table is created. */ });
+  }, [loadMedicines]);
 
   const stocks = useMemo(() => {
     const base = (stockData?.stocks ?? FALLBACK_STOCKS).filter((item) => !deletedMedicineNames.some((name) => name.toLowerCase() === item.name.toLowerCase())).map((item) => ({ ...item, uom: customMedicineUnits[item.name] ?? item.uom }));
@@ -262,16 +272,50 @@ export default function App() {
     if (!window.confirm('Delete this complete entry?')) return;
     const res = await fetch(`/api/entries/${submission.id}`, { method: 'DELETE' });
     const data = await res.json() as { ok?: boolean; error?: string; updatedStock?: StockSummaryResponse };
-    if (!res.ok || !data.ok || !data.updatedStock) { setSubmitError(data.error || 'Could not delete entry.'); return; }
-    setStockData(data.updatedStock);
+    if (!res.ok || !data.ok || !data.updatedStock) { const message = data.error || 'Could not delete entry.'; setSubmitError(message); throw new Error(message); }
+    try {
+      await refreshAllData();
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Entry deleted, but the screen could not refresh.');
+      throw err;
+    }
   }
 
   async function handleDeleteItem(submission: SubmissionRecord, itemIndex: number) {
     if (!window.confirm('Delete this medicine?')) return;
     const res = await fetch(`/api/entries/${submission.id}/items/${itemIndex}`, { method: 'DELETE' });
     const data = await res.json() as { ok?: boolean; error?: string; updatedStock?: StockSummaryResponse };
-    if (!res.ok || !data.ok || !data.updatedStock) { setSubmitError(data.error || 'Could not delete medicine.'); return; }
-    setStockData(data.updatedStock);
+    if (!res.ok || !data.ok || !data.updatedStock) { const message = data.error || 'Could not delete medicine.'; setSubmitError(message); throw new Error(message); }
+    try {
+      await refreshAllData();
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Medicine deleted, but the screen could not refresh.');
+      throw err;
+    }
+  }
+
+  async function handleDeleteGroup(submission: SubmissionRecord, group: BatchGroupLabel) {
+    const res = await fetch(`/api/entries/${submission.id}/groups/${encodeURIComponent(group)}`, { method: 'DELETE' });
+    const data = await res.json() as { ok?: boolean; error?: string; updatedStock?: StockSummaryResponse };
+    if (!res.ok || !data.ok || !data.updatedStock) { const message = data.error || 'Could not delete this batch group.'; setSubmitError(message); throw new Error(message); }
+    try {
+      await refreshAllData();
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Batch group deleted, but the screen could not refresh.');
+      throw err;
+    }
+  }
+
+  async function handleDeleteGroupItem(submission: SubmissionRecord, group: BatchGroupLabel, itemIndex: number) {
+    const res = await fetch(`/api/entries/${submission.id}/groups/${encodeURIComponent(group)}/items/${itemIndex}`, { method: 'DELETE' });
+    const data = await res.json() as { ok?: boolean; error?: string; updatedStock?: StockSummaryResponse };
+    if (!res.ok || !data.ok || !data.updatedStock) { const message = data.error || 'Could not delete this set medicine.'; setSubmitError(message); throw new Error(message); }
+    try {
+      await refreshAllData();
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Medicine deleted, but the screen could not refresh.');
+      throw err;
+    }
   }
 
   function handleMoveSubmission(submission: SubmissionRecord, date: string) {
@@ -283,8 +327,13 @@ export default function App() {
     setSubmitError(null);
     const res = await fetch('/api/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entryType: submission.entryType, entryDate: submission.entryDate, completedSets: submission.completedSets, transferDirection: submission.transferDirection, editId: submission.id, items: items.map((item) => ({ medicineName: item.medicineName, openingOverride: item.openingOverride, batches: item.batches, fromGodown: item.fromGodown })) }) });
     const data = await res.json() as SubmitResponse & { error?: string };
-    if (!res.ok || !data.ok) { setSubmitError(data.error || 'Could not save changes.'); return; }
-    setStockData(data.updatedStock);
+    if (!res.ok || !data.ok) { const message = data.error || 'Could not save changes.'; setSubmitError(message); throw new Error(message); }
+    try {
+      await refreshAllData();
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Changes saved, but the screen could not refresh.');
+      throw err;
+    }
   }
 
   function handleToggleGroup(group: BatchGroupLabel) {
@@ -345,7 +394,7 @@ export default function App() {
         throw new Error(data.error || `Submit failed (${res.status})`);
       }
 
-      setStockData(data.updatedStock);
+      await refreshAllData();
       setLastSubmission(data.submission);
       setStep(5);
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -473,7 +522,19 @@ export default function App() {
     return <div className="min-h-screen bg-slate-50 flex items-center justify-center p-5"><div className="w-full max-w-2xl space-y-6"><div className="text-center"><h1 className="text-4xl font-extrabold text-slate-950">What do you want to open?</h1><p className="text-lg text-slate-600 mt-2">Choose one section.</p></div><div className="grid gap-4 sm:grid-cols-2"><button type="button" onClick={() => setSection('medication')} className="min-h-[180px] rounded-3xl border border-slate-200 bg-white p-6 text-left hover:border-[#15803D] cursor-pointer"><div className="w-14 h-14 rounded-2xl bg-green-50 flex items-center justify-center mb-5"><Pill className="w-8 h-8 text-[#15803D]" /></div><h2 className="text-2xl font-extrabold">Medication tracking</h2><p className="text-base text-slate-600 mt-2">Track medicine stock and daily use.</p></button><button type="button" onClick={() => setSection('materials')} className="min-h-[180px] rounded-3xl border border-slate-200 bg-white p-6 text-left hover:border-[#15803D] cursor-pointer"><div className="w-14 h-14 rounded-2xl bg-green-50 flex items-center justify-center mb-5"><Truck className="w-8 h-8 text-[#15803D]" /></div><h2 className="text-2xl font-extrabold">Materials tracking</h2><p className="text-base text-slate-600 mt-2">Track lorry loads and grinding materials.</p></button></div></div></div>;
   }
 
-  if (section === 'materials') return <div className="min-h-screen bg-slate-50 p-5"><div className="max-w-2xl mx-auto"><MaterialsPage onBack={() => setSection('choose')} /></div></div>;
+  if (section === 'materials') return (
+    <WizardShell
+      title="NSR Mill Materials"
+      step={1}
+      totalSteps={4}
+      canGoBack={false}
+      onBack={() => setSection('choose')}
+      onHome={() => setSection('choose')}
+      showShare={false}
+    >
+      <MaterialsPage onBack={() => setSection('choose')} />
+    </WizardShell>
+  );
 
   return (
     <>
@@ -525,27 +586,35 @@ export default function App() {
             onBack={() => setShowPreviousData(false)}
             onSaveEdit={handleSavePreviousEdit}
             onDeleteItem={handleDeleteItem}
+            onDeleteGroup={handleDeleteGroup}
+            onDeleteGroupItem={handleDeleteGroupItem}
+            onDeleteEntry={handleDeleteEntry}
+            onAddSet={() => { setShowPreviousData(false); handleSelectFlow('set'); }}
+            refreshKey={dataRevision}
           />
         )}
 
-        {flow === 'manageMedicines' && step === 1 && <MedicineManagementPage medicines={databaseMedicines} onBack={resetToHome} onRefresh={() => { void fetch('/api/medicines').then((response) => response.json()).then((data: { medicines: typeof databaseMedicines }) => setDatabaseMedicines(data.medicines)); }} />}
+        {flow === 'manageMedicines' && step === 1 && <MedicineManagementPage medicines={databaseMedicines} onBack={resetToHome} onRefresh={refreshAllData} />}
 
         {flow === 'materials' && step === 1 && <MaterialsPage onBack={resetToHome} />}
 
         {step === 1 && !showPreviousData && !flow && (
-          <Step1Home
-            entryType={entryType}
-            entryDate={entryDate}
-            kpis={stockData?.kpis ?? null}
-            loadingStock={loadingStock}
-            refreshingStock={refreshingStock}
-            completedSetsCount={completedSetsForDate.length}
-            onChangeDateMode={handleChangeDateMode}
-            onChangeEntryDate={setEntryDate}
-            onRefreshStock={() => void loadStock(true)}
-            onSelectFlow={handleSelectFlow}
-            onOpenPreviousData={() => setShowPreviousData(true)}
-          />
+          <div className="space-y-6">
+            <BackToSections onClick={() => setSection('choose')} />
+            <Step1Home
+              entryType={entryType}
+              entryDate={entryDate}
+              kpis={stockData?.kpis ?? null}
+              loadingStock={loadingStock}
+              refreshingStock={refreshingStock}
+              completedSetsCount={completedSetsForDate.length}
+              onChangeDateMode={handleChangeDateMode}
+              onChangeEntryDate={setEntryDate}
+              onRefreshStock={() => void loadStock(true)}
+              onSelectFlow={handleSelectFlow}
+              onOpenPreviousData={() => setShowPreviousData(true)}
+            />
+          </div>
         )}
 
         {flow === 'set' && (step === 2 || step === 3 || step === 4) && (

@@ -499,6 +499,58 @@ export async function deleteInventoryItem(entryId: string, itemIndex: number): P
   return fetchSupabaseSummary();
 }
 
+export async function deleteInventoryGroup(entryId: string, group: BatchGroupLabel): Promise<StockSummaryResponse> {
+  if (!/^[0-9a-f-]{36}$/i.test(entryId) || !VALID_BATCH_GROUPS.has(group)) throw new Error('Invalid batch group entry.');
+  const groupKey: keyof BatchUsage = ({
+    'B1&B3': 'b1b3', 'B2&B5': 'b2b5', 'B4&B6': 'b4b6', 'B8&B9': 'b8b9',
+    'B7&B10': 'b7b10', 'C1&C2': 'c1c2', 'G1&G2': 'g1g2',
+  } as Record<BatchGroupLabel, keyof BatchUsage>)[group];
+  const supabase = getSupabaseConfig();
+  if (!supabase.url || !supabase.key) throw new Error('Delete is available only with the database connection.');
+  const read = await fetch(`${supabase.url}/rest/v1/inventory_entries?id=eq.${encodeURIComponent(entryId)}&select=id,items,completed_sets`, { headers: supabaseHeaders(supabase.key) });
+  if (!read.ok) throw new Error(`Batch group read failed with HTTP ${read.status}`);
+  const rows = (await read.json()) as Array<{ id: string; items: MedicineSubmissionItem[]; completed_sets?: BatchGroupLabel[] }>;
+  const row = rows[0];
+  if (!row) throw new Error('Batch group entry was not found.');
+
+  const items = row.items.map((item) => {
+    const batches = { ...item.batches, [groupKey]: 0 };
+    const totalBatchUsage = sumBatches(batches);
+    return { ...item, batches, totalBatchUsage, closingStock: roundQty(item.effectiveOpening + item.fromGodown - totalBatchUsage) };
+  }).filter((item) => item.openingOverride !== null || item.fromGodown !== 0 || item.totalBatchUsage !== 0);
+  const completedSets = (row.completed_sets ?? []).filter((value) => value !== group);
+  if (items.length === 0 && completedSets.length === 0) return deleteInventoryEntry(entryId);
+  const update = await fetch(`${supabase.url}/rest/v1/inventory_entries?id=eq.${encodeURIComponent(entryId)}`, { method: 'PATCH', headers: supabaseHeaders(supabase.key, true), body: JSON.stringify({ items, completed_sets: completedSets }) });
+  if (!update.ok) throw new Error(`Batch group delete failed with HTTP ${update.status}`);
+  return fetchSupabaseSummary();
+}
+
+export async function deleteInventoryGroupItem(entryId: string, group: BatchGroupLabel, itemIndex: number): Promise<StockSummaryResponse> {
+  if (!/^[0-9a-f-]{36}$/i.test(entryId) || !VALID_BATCH_GROUPS.has(group) || !Number.isInteger(itemIndex) || itemIndex < 0) throw new Error('Invalid batch group medicine.');
+  const groupKey: keyof BatchUsage = ({
+    'B1&B3': 'b1b3', 'B2&B5': 'b2b5', 'B4&B6': 'b4b6', 'B8&B9': 'b8b9',
+    'B7&B10': 'b7b10', 'C1&C2': 'c1c2', 'G1&G2': 'g1g2',
+  } as Record<BatchGroupLabel, keyof BatchUsage>)[group];
+  const supabase = getSupabaseConfig();
+  if (!supabase.url || !supabase.key) throw new Error('Delete is available only with the database connection.');
+  const read = await fetch(`${supabase.url}/rest/v1/inventory_entries?id=eq.${encodeURIComponent(entryId)}&select=id,items,completed_sets`, { headers: supabaseHeaders(supabase.key) });
+  if (!read.ok) throw new Error(`Batch medicine read failed with HTTP ${read.status}`);
+  const rows = (await read.json()) as Array<{ id: string; items: MedicineSubmissionItem[]; completed_sets?: BatchGroupLabel[] }>;
+  const row = rows[0];
+  if (!row || itemIndex >= row.items.length) throw new Error('Batch medicine was not found.');
+  const items = row.items.map((item, index) => {
+    if (index !== itemIndex) return item;
+    const batches = { ...item.batches, [groupKey]: 0 };
+    const totalBatchUsage = sumBatches(batches);
+    return { ...item, batches, totalBatchUsage, closingStock: roundQty(item.effectiveOpening + item.fromGodown - totalBatchUsage) };
+  }).filter((item) => item.openingOverride !== null || item.fromGodown !== 0 || item.totalBatchUsage !== 0);
+  const completedSets = row.completed_sets ?? [];
+  if (items.length === 0 && completedSets.length === 0) return deleteInventoryEntry(entryId);
+  const update = await fetch(`${supabase.url}/rest/v1/inventory_entries?id=eq.${encodeURIComponent(entryId)}`, { method: 'PATCH', headers: supabaseHeaders(supabase.key, true), body: JSON.stringify({ items }) });
+  if (!update.ok) throw new Error(`Batch medicine delete failed with HTTP ${update.status}`);
+  return fetchSupabaseSummary();
+}
+
 const VALID_ENTRY_TYPES = new Set<EntryType>([
   "Today's Entry",
   'Missed / Past Date Entry',

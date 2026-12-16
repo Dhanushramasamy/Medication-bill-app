@@ -6,6 +6,8 @@ import {
 } from '../src/server/materialService.ts';
 import {
   deleteInventoryEntry,
+  deleteInventoryGroup,
+  deleteInventoryGroupItem,
   deleteInventoryItem,
   deleteMedicine,
   fetchMedicineCatalog,
@@ -37,10 +39,21 @@ export default async function handler(req: Request, res: Response) {
     if (req.method === 'POST' && path === 'materials/grinding') return res.json(await addGrinding(req.body as Parameters<typeof addGrinding>[0]));
     if (req.method === 'POST' && path === 'submit') return res.json(await submitInventoryEntries(req.body));
     if (req.method === 'DELETE' && path.startsWith('medicines/')) return res.json({ medicines: await deleteMedicine(decodeURIComponent(path.slice('medicines/'.length))) });
-    if (req.method === 'DELETE' && path.startsWith('entries/') && path.split('/')[2] === 'items') {
-      const parts = path.split('/'); return res.json({ ok: true, updatedStock: await deleteInventoryItem(parts[1], Number(parts[3])) });
+    if (req.method === 'DELETE' && path.startsWith('entries/')) {
+      const parts = path.split('/');
+      const id = parts[1];
+      if (parts.length === 2) return res.json({ ok: true, updatedStock: await deleteInventoryEntry(id) });
+      if (parts.length === 4 && parts[2] === 'items' && /^\d+$/.test(parts[3])) {
+        return res.json({ ok: true, updatedStock: await deleteInventoryItem(id, Number(parts[3])) });
+      }
+      if (parts[2] === 'groups' && parts[3]) {
+        const group = decodeURIComponent(parts[3]) as Parameters<typeof deleteInventoryGroup>[1];
+        if (parts.length === 4) return res.json({ ok: true, updatedStock: await deleteInventoryGroup(id, group) });
+        if (parts.length === 6 && parts[4] === 'items' && /^\d+$/.test(parts[5])) {
+          return res.json({ ok: true, updatedStock: await deleteInventoryGroupItem(id, group, Number(parts[5])) });
+        }
+      }
     }
-    if (req.method === 'DELETE' && path.startsWith('entries/')) return res.json({ ok: true, updatedStock: await deleteInventoryEntry(path.slice('entries/'.length)) });
     return res.status(404).json({ error: 'API route not found.' });
   } catch (error) {
     return res.status(400).json({ ok: false, error: message(error, 'Request failed.') });

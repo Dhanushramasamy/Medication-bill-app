@@ -2,7 +2,6 @@ import {
   AlertTriangle,
   ArrowRight,
   Check,
-  CheckCircle2,
   Loader2,
   Plus,
   Trash2,
@@ -22,6 +21,7 @@ import type {
   MedicineStockItem,
 } from '../types/inventory';
 import { MedicineCombobox } from './MedicineCombobox';
+import { BatchGroupCard } from './SharedFlowUI';
 
 export interface SetMedicineLine {
   id: string;
@@ -120,52 +120,12 @@ export function FlowASetWizard({
               idx === BATCH_FIELDS.length - 1 && BATCH_FIELDS.length % 2 === 1;
 
             return (
-              <button
+              <div
                 key={group.key}
-                type="button"
-                aria-pressed={isSelected}
-                onClick={() => onToggleGroup(group.label)}
-                className={`min-h-[84px] p-4 rounded-2xl border text-left transition-all active:scale-[0.98] cursor-pointer flex flex-col justify-between ${
-                  isOddLastCard ? 'col-span-2' : ''
-                } ${
-                  isSelected
-                    ? 'bg-emerald-50 border-[#15803D] ring-2 ring-[#15803D]/25'
-                    : 'bg-white border-slate-200 hover:border-slate-400'
-                }`}
+                className={isOddLastCard ? 'col-span-2' : ''}
               >
-                <div className="flex items-center justify-between gap-2 w-full">
-                  <span className="text-xl font-extrabold font-mono text-slate-950">
-                    {group.label}
-                  </span>
-                  <span
-                    className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition-colors ${
-                      isSelected
-                        ? 'bg-[#15803D] text-white'
-                        : 'border border-slate-300 bg-white'
-                    }`}
-                  >
-                    {isSelected && (
-                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                    )}
-                  </span>
-                </div>
-
-                <div className="mt-2 text-xs">
-                  {isDone ? (
-                    <span className="inline-flex items-center gap-1 font-semibold text-[#15803D]">
-                      <CheckCircle2
-                        className="w-3.5 h-3.5 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span>Grinding Complete</span>
-                    </span>
-                  ) : (
-                    <span className="text-slate-500">
-                      {isSelected ? 'Selected for grind' : 'Tap to include'}
-                    </span>
-                  )}
-                </div>
-              </button>
+                <BatchGroupCard label={group.label} isSelected={isSelected} isDone={isDone} onClick={() => onToggleGroup(group.label)} />
+              </div>
             );
           })}
         </div>

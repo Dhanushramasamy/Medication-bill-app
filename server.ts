@@ -11,6 +11,8 @@ import {
   fetchStockSummary,
   deleteInventoryEntry,
   deleteInventoryItem,
+  deleteInventoryGroup,
+  deleteInventoryGroupItem,
   submitInventoryEntries,
   fetchMedicineCatalog,
   saveMedicine,
@@ -25,7 +27,7 @@ const __dirname = path.dirname(__filename);
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT ?? 3000);
 
   app.use(express.json({ limit: '1mb' }));
 
@@ -109,6 +111,28 @@ async function startServer() {
       res.json({ ok: true, updatedStock });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to delete medicine entry.';
+      res.status(message.includes('Invalid') ? 400 : 502).json({ ok: false, error: message });
+    }
+  });
+
+  app.delete('/api/entries/:id/groups/:group', async (req, res) => {
+    try {
+      const group = decodeURIComponent(req.params.group);
+      const updatedStock = await deleteInventoryGroup(req.params.id, group as Parameters<typeof deleteInventoryGroup>[1]);
+      res.json({ ok: true, updatedStock });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to delete batch group entry.';
+      res.status(message.includes('Invalid') ? 400 : 502).json({ ok: false, error: message });
+    }
+  });
+
+  app.delete('/api/entries/:id/groups/:group/items/:itemIndex', async (req, res) => {
+    try {
+      const group = decodeURIComponent(req.params.group);
+      const updatedStock = await deleteInventoryGroupItem(req.params.id, group as Parameters<typeof deleteInventoryGroupItem>[1], Number(req.params.itemIndex));
+      res.json({ ok: true, updatedStock });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to delete batch group medicine.';
       res.status(message.includes('Invalid') ? 400 : 502).json({ ok: false, error: message });
     }
   });
