@@ -9,7 +9,6 @@ import {
 import { getMedicineUom } from '../data/medicines';
 import {
   BATCH_FIELDS,
-  formatDisplayDate,
   formatQty,
   parseDecimalInput,
   roundQty,
@@ -21,7 +20,7 @@ import type {
   MedicineStockItem,
 } from '../types/inventory';
 import { MedicineCombobox } from './MedicineCombobox';
-import { BatchGroupCard } from './SharedFlowUI';
+import { GroupPicker } from './SharedFlowUI';
 
 export interface SetMedicineLine {
   id: string;
@@ -31,7 +30,6 @@ export interface SetMedicineLine {
 
 interface FlowASetWizardProps {
   step: 2 | 3 | 4;
-  entryDate: string;
   selectedGroups: BatchGroupLabel[];
   completedSetsForDate: BatchGroupLabel[];
   lines: SetMedicineLine[];
@@ -54,7 +52,6 @@ interface FlowASetWizardProps {
 
 export function FlowASetWizard({
   step,
-  entryDate,
   selectedGroups,
   completedSetsForDate,
   lines,
@@ -74,7 +71,7 @@ export function FlowASetWizard({
   onNext,
   onConfirmSave,
 }: FlowASetWizardProps) {
-  const completedLookup = new Set<BatchGroupLabel>(completedSetsForDate);
+
   const selectedLookup = new Set<BatchGroupLabel>(selectedGroups);
 
   // Preserve canonical 7-group order everywhere
@@ -85,72 +82,11 @@ export function FlowASetWizard({
 
   // STEP 2: Pick One or More Connected Batch Groups (7 Fixed Groups Only)
   if (step === 2) {
-    const allSelected = selectedGroups.length === BATCH_FIELDS.length;
-
-    return (
-      <div className="space-y-6">
-        <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1">
-            <h1 className="text-2xl font-extrabold tracking-tight text-slate-950">
-              Select Batch Groups
-            </h1>
-            <p className="text-sm text-slate-600">
-              Tap one or more connected groups finished on{' '}
-              <span className="font-semibold text-slate-900">
-                {formatDisplayDate(entryDate)}
-              </span>
-              .
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={allSelected ? onClearGroups : onSelectAllGroups}
-            className="min-h-[38px] px-3 rounded-lg text-xs font-bold text-[#15803D] hover:bg-emerald-50 shrink-0 cursor-pointer"
-          >
-            {allSelected ? 'Clear All' : 'Select All'}
-          </button>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3">
-          {BATCH_FIELDS.map((group, idx) => {
-            const isSelected = selectedLookup.has(group.label);
-            const isDone = completedLookup.has(group.label);
-            const isOddLastCard =
-              idx === BATCH_FIELDS.length - 1 && BATCH_FIELDS.length % 2 === 1;
-
-            return (
-              <div
-                key={group.key}
-                className={isOddLastCard ? 'col-span-2' : ''}
-              >
-                <BatchGroupCard label={group.label} isSelected={isSelected} isDone={isDone} onClick={() => onToggleGroup(group.label)} />
-              </div>
-            );
-          })}
-        </div>
-
-        <button
-          type="button"
-          disabled={orderedSelectedDefs.length === 0}
-          onClick={onNext}
-          className="w-full min-h-[54px] px-5 rounded-2xl bg-[#15803D] hover:bg-[#166534] disabled:bg-slate-200 disabled:text-slate-500 text-white text-base font-bold inline-flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer disabled:cursor-not-allowed"
-        >
-          <span>
-            {orderedSelectedDefs.length === 0
-              ? 'Select a Batch Group to Continue'
-              : orderedSelectedDefs.length === 1
-              ? `Next: Enter ${orderedSelectedDefs[0].label} Medicines`
-              : `Next: Enter Medicines (${orderedSelectedDefs.length} Groups)`}
-          </span>
-          <ArrowRight className="w-5 h-5" aria-hidden="true" />
-        </button>
-      </div>
-    );
+    return <GroupPicker selected={selectedGroups} completed={completedSetsForDate} onToggle={onToggleGroup}
+      onToggleAll={selectedGroups.length === BATCH_FIELDS.length ? onClearGroups : onSelectAllGroups} onNext={onNext} />;
   }
 
-  const usedNames = new Set(lines.map((l) => l.medicineName).filter(Boolean));
-
+  const usedNames = new Set(lines.map(line => line.medicineName).filter(Boolean));
   const evaluated = lines.map((line) => {
     const stock = line.medicineName
       ? stockByName.get(line.medicineName.toLowerCase())
@@ -195,10 +131,8 @@ export function FlowASetWizard({
           <h1 className="text-2xl font-extrabold tracking-tight text-slate-950">
             Medicines for {selectedLabelsText}
           </h1>
-          <p className="text-sm text-slate-600">
-            {orderedSelectedDefs.length === 1
-              ? `Pick each medicine used for ${orderedSelectedDefs[0].label} and enter the weight.`
-              : 'Pick each medicine used and enter weights for the selected batch groups (leave blank if 0).'}
+          <p className="text-base text-slate-700">
+            Choose a medicine. Enter how much you used.
           </p>
         </div>
 
@@ -213,15 +147,15 @@ export function FlowASetWizard({
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-mono font-bold text-slate-400">
-                  MEDICINE {String(idx + 1).padStart(2, '0')}
+                <span className="text-base font-bold text-slate-700">
+                  Medicine {String(idx + 1).padStart(2, '0')}
                 </span>
                 {lines.length > 1 && (
                   <button
                     type="button"
                     aria-label="Remove medicine"
                     onClick={() => onRemoveLine(item.id)}
-                    className="min-h-[40px] min-w-[40px] -mr-2 flex items-center justify-center rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                    className="size-12 flex items-center justify-center rounded-xl bg-red-50 text-red-800 hover:text-red-600 hover:bg-red-50 cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -241,7 +175,7 @@ export function FlowASetWizard({
               {item.medicineName && (
                 <div className="space-y-3 pt-1 border-t border-slate-100">
                   <div className="flex items-center justify-between text-sm">
-                    <span className="text-slate-600">Available Mill Stock</span>
+                    <span className="text-slate-600">In the mill now</span>
                     <span className="font-mono font-bold text-slate-950 tabular-nums">
                       {formatQty(item.available)} {item.uom}
                     </span>
@@ -262,7 +196,7 @@ export function FlowASetWizard({
                           htmlFor={`group-wt-${item.id}-${group.key}`}
                           className={
                             orderedSelectedDefs.length === 1
-                              ? 'block text-sm font-bold text-slate-900'
+                              ? 'block text-base font-bold text-slate-900'
                               : 'text-base font-mono font-extrabold text-slate-900 w-24 shrink-0'
                           }
                         >
@@ -291,7 +225,7 @@ export function FlowASetWizard({
                             }`}
                           />
                           {orderedSelectedDefs.length > 1 && (
-                            <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-mono font-semibold text-slate-400">
+                            <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-base font-mono font-semibold text-slate-400">
                               {item.uom}
                             </span>
                           )}
@@ -320,7 +254,7 @@ export function FlowASetWizard({
                       {item.isNegative && (
                         <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
                       )}
-                      <span>Remaining after grind</span>
+                      <span>Stock left</span>
                     </span>
                     <span
                       className={`font-mono font-bold tabular-nums ${
@@ -339,10 +273,10 @@ export function FlowASetWizard({
         <button
           type="button"
           onClick={onAddLine}
-          className="w-full min-h-[50px] px-4 rounded-2xl border border-dashed border-slate-300 bg-white hover:border-[#15803D] hover:bg-emerald-50/40 text-sm font-bold text-slate-800 hover:text-[#15803D] inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          className="button-secondary w-full"
         >
           <Plus className="w-4 h-4" aria-hidden="true" />
-          <span>Add Another Medicine</span>
+          <span>Add another medicine</span>
         </button>
 
         {hasNegative && (
@@ -362,9 +296,9 @@ export function FlowASetWizard({
           type="button"
           disabled={hasNegative || hasIncomplete}
           onClick={onNext}
-          className="w-full min-h-[54px] px-5 rounded-2xl bg-[#15803D] hover:bg-[#166534] disabled:bg-slate-200 disabled:text-slate-500 text-white text-base font-bold inline-flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer disabled:cursor-not-allowed"
+          className="button-primary w-full"
         >
-          <span>Next: Review &amp; Confirm</span>
+          <span>Check entry</span>
           <ArrowRight className="w-5 h-5" aria-hidden="true" />
         </button>
       </div>
@@ -378,10 +312,6 @@ export function FlowASetWizard({
         <h1 className="text-2xl font-extrabold tracking-tight text-slate-950">
           Confirm {selectedLabelsText}
         </h1>
-        <p className="text-sm text-slate-600">
-          {formatDisplayDate(entryDate)} · {orderedSelectedDefs.length}{' '}
-          connected {orderedSelectedDefs.length === 1 ? 'group' : 'groups'}
-        </p>
       </div>
 
       {submitError && (
@@ -396,10 +326,10 @@ export function FlowASetWizard({
 
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
-          <span className="text-sm font-bold text-slate-900 truncate">
+          <span className="text-base font-bold text-slate-900 truncate">
             {selectedLabelsText} Summary
           </span>
-          <span className="text-xs font-mono text-slate-500 tabular-nums shrink-0">
+          <span className="text-base font-mono text-slate-500 tabular-nums shrink-0">
             {evaluated.length}{' '}
             {evaluated.length === 1 ? 'medicine' : 'medicines'}
           </span>
@@ -414,15 +344,15 @@ export function FlowASetWizard({
                 className="px-5 py-3.5 flex items-start justify-between gap-4"
               >
                 <div className="min-w-0 space-y-1">
-                  <div className="text-base font-bold text-slate-950 truncate">
+                  <div className="text-base font-bold text-slate-950 [overflow-wrap:anywhere]">
                     {item.medicineName}
                   </div>
-                  <div className="text-xs font-mono text-slate-600 tabular-nums">
+                  <div className="text-base font-mono text-slate-600 tabular-nums">
                     {nonZeroGroups
                       .map((g) => `${g.label}: ${formatQty(g.value)}`)
                       .join(' · ')}
                   </div>
-                  <div className="text-xs font-mono text-slate-500 tabular-nums">
+                  <div className="text-base font-mono text-slate-500 tabular-nums">
                     {formatQty(item.available)} → {formatQty(item.remaining)}{' '}
                     {item.uom} remaining
                   </div>
@@ -442,12 +372,7 @@ export function FlowASetWizard({
       <label className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-4 cursor-pointer select-none">
         <div>
           <div className="text-base font-bold text-slate-950">
-            Mark {selectedLabelsText} Grinding Complete
-          </div>
-          <div className="text-xs text-slate-500 mt-0.5">
-            Shows a Grinding Complete badge on{' '}
-            {orderedSelectedDefs.length === 1 ? 'this group' : 'these groups'}{' '}
-            for {formatDisplayDate(entryDate)}.
+            Grinding done for {selectedLabelsText}
           </div>
         </div>
         <input
@@ -462,7 +387,7 @@ export function FlowASetWizard({
         type="button"
         disabled={submitting}
         onClick={onConfirmSave}
-        className="w-full min-h-[56px] px-5 rounded-2xl bg-[#15803D] hover:bg-[#166534] disabled:bg-slate-300 text-white text-base font-bold inline-flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer disabled:cursor-not-allowed"
+        className="button-primary w-full"
       >
         {submitting ? (
           <>
@@ -472,7 +397,7 @@ export function FlowASetWizard({
         ) : (
           <>
             <Check className="w-5 h-5" aria-hidden="true" />
-            <span>Confirm &amp; Save</span>
+            <span>Save entry</span>
           </>
         )}
       </button>

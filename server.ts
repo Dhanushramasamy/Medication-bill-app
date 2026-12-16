@@ -19,7 +19,7 @@ import {
   deleteMedicine,
   fetchStockSummaryForDate,
 } from './src/server/stockService.ts';
-import { addGrinding, addLoad, addMaterial, fetchMaterials } from './src/server/materialService.ts';
+import { addGrinding, addLoad, saveMaterial, removeMaterial, fetchMaterials } from './src/server/materialService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -64,7 +64,15 @@ async function startServer() {
   });
 
   app.get('/api/materials', async (_req, res) => { try { res.json(await fetchMaterials()); } catch (err) { res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to load materials.' }); } });
-  app.post('/api/materials/catalog', async (req, res) => { try { res.json({ material: await addMaterial(String(req.body?.name ?? '')) }); } catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to add material.' }); } });
+  app.post('/api/materials/catalog', async (req, res) => { try { res.json({ material: await saveMaterial(req.body?.name) }); } catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to add material.' }); } });
+  app.patch('/api/materials/catalog/:id', async (req, res) => {
+    try { res.json({ material: await saveMaterial(req.body?.name, req.params.id) }); }
+    catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Could not save material.' }); }
+  });
+  app.delete('/api/materials/catalog/:id', async (req, res) => {
+    try { res.json({ material: await removeMaterial(req.params.id) }); }
+    catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Could not remove material.' }); }
+  });
   app.post('/api/materials/loads', async (req, res) => { try { res.json(await addLoad(req.body)); } catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to save load.' }); } });
   app.post('/api/materials/grinding', async (req, res) => { try { res.json(await addGrinding(req.body)); } catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to save grinding entry.' }); } });
 

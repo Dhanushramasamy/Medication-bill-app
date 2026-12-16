@@ -10,7 +10,6 @@ import {
 } from 'lucide-react';
 import { getMedicineUom } from '../data/medicines';
 import {
-  formatDisplayDate,
   formatQty,
   parseDecimalInput,
   roundQty,
@@ -29,7 +28,6 @@ export interface GodownTransferLine {
 
 interface FlowCGodownWizardProps {
   step: 2 | 3 | 4;
-  entryDate: string;
   direction: GodownDirection | null;
   lines: GodownTransferLine[];
   stocks: MedicineStockItem[];
@@ -46,7 +44,6 @@ interface FlowCGodownWizardProps {
 
 export function FlowCGodownWizard({
   step,
-  entryDate,
   direction,
   lines,
   stocks,
@@ -66,16 +63,9 @@ export function FlowCGodownWizard({
       <div className="space-y-6">
         <div className="space-y-1">
           <h1 className="text-2xl font-extrabold tracking-tight text-slate-950">
-            Pick Transfer Direction
+            Godown stock
           </h1>
-          <p className="text-sm text-slate-600">
-            Choose whether stock is coming into the Mill or returning to the
-            Godown on{' '}
-            <span className="font-semibold text-slate-900">
-              {formatDisplayDate(entryDate)}
-            </span>
-            .
-          </p>
+          <p className="text-base text-slate-700">Which way did it go?</p>
         </div>
 
         <div className="space-y-3.5">
@@ -93,10 +83,10 @@ export function FlowCGodownWizard({
             </div>
             <div className="flex-1 min-w-0">
               <div className="text-base sm:text-lg font-extrabold text-slate-950">
-                Received from Godown → Mill (+)
+                Godown → Mill (+)
               </div>
-              <div className="text-sm text-slate-600 mt-0.5">
-                Adds incoming medicine to existing Mill stock.
+              <div className="text-base text-slate-700 mt-0.5">
+                Add to mill stock.
               </div>
             </div>
             {direction === 'in' && (
@@ -120,10 +110,10 @@ export function FlowCGodownWizard({
             </div>
             <div className="flex-1 min-w-0">
               <div className="text-base sm:text-lg font-extrabold text-slate-950">
-                Returned from Mill → Godown (-)
+                Mill → Godown (−)
               </div>
-              <div className="text-sm text-slate-600 mt-0.5">
-                Subtracts returned medicine from existing Mill stock.
+              <div className="text-base text-slate-700 mt-0.5">
+                Send stock back.
               </div>
             </div>
             {direction === 'out' && (
@@ -138,9 +128,9 @@ export function FlowCGodownWizard({
           type="button"
           disabled={!direction}
           onClick={onNext}
-          className="w-full min-h-[54px] px-5 rounded-2xl bg-[#15803D] hover:bg-[#166534] disabled:bg-slate-200 disabled:text-slate-500 text-white text-base font-bold inline-flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer disabled:cursor-not-allowed"
+          className="button-primary w-full"
         >
-          <span>Next: Pick Medicine &amp; Quantity</span>
+          <span>Next</span>
           <ArrowRight className="w-5 h-5" aria-hidden="true" />
         </button>
       </div>
@@ -184,10 +174,10 @@ export function FlowCGodownWizard({
         <div className="space-y-1">
           <h1 className="text-2xl font-extrabold tracking-tight text-slate-950">
             {isIncoming
-              ? 'Received from Godown → Mill (+)'
-              : 'Returned from Mill → Godown (-)'}
+              ? 'Godown → Mill (+)'
+              : 'Mill → Godown (−)'}
           </h1>
-          <p className="text-sm text-slate-600">
+          <p className="text-base text-slate-700">
             Pick each medicine and enter the quantity{' '}
             {isIncoming ? 'received into Mill' : 'returned to Godown'}.
           </p>
@@ -204,15 +194,15 @@ export function FlowCGodownWizard({
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-mono font-bold text-slate-400">
-                  TRANSFER {String(idx + 1).padStart(2, '0')}
+                <span className="text-base font-bold text-slate-700">
+                  Medicine {String(idx + 1).padStart(2, '0')}
                 </span>
                 {lines.length > 1 && (
                   <button
                     type="button"
                     aria-label="Remove medicine"
                     onClick={() => onRemoveLine(item.id)}
-                    className="min-h-[40px] min-w-[40px] -mr-2 flex items-center justify-center rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                    className="size-12 flex items-center justify-center rounded-xl bg-red-50 text-red-800 hover:text-red-600 hover:bg-red-50 cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -232,7 +222,7 @@ export function FlowCGodownWizard({
               {item.medicineName && (
                 <div className="space-y-3 pt-1 border-t border-slate-100">
                   <div className="flex items-center justify-between text-sm">
-                    <span className="text-slate-600">Current Mill Stock</span>
+                    <span className="text-slate-600">In the mill now</span>
                     <span className="font-mono font-bold text-slate-950 tabular-nums">
                       {formatQty(item.currentMillStock)} {item.uom}
                     </span>
@@ -241,11 +231,11 @@ export function FlowCGodownWizard({
                   <div>
                     <label
                       htmlFor={`godown-qty-${item.id}`}
-                      className="block text-sm font-bold text-slate-900 mb-1.5"
+                      className="block text-base font-bold text-slate-900 mb-1.5"
                     >
                       {isIncoming
-                        ? `Quantity Received (${item.uom})`
-                        : `Quantity Returned (${item.uom})`}
+                        ? `Received (${item.uom})`
+                        : `Sent back (${item.uom})`}
                     </label>
                     <input
                       id={`godown-qty-${item.id}`}
@@ -275,7 +265,7 @@ export function FlowCGodownWizard({
                       {item.isNegative && (
                         <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
                       )}
-                      <span>New Mill Stock</span>
+                      <span>Stock left</span>
                     </span>
                     <span
                       className={`font-mono font-bold tabular-nums ${
@@ -294,10 +284,10 @@ export function FlowCGodownWizard({
         <button
           type="button"
           onClick={onAddLine}
-          className="w-full min-h-[50px] px-4 rounded-2xl border border-dashed border-slate-300 bg-white hover:border-[#15803D] hover:bg-emerald-50/40 text-sm font-bold text-slate-800 hover:text-[#15803D] inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          className="button-secondary w-full"
         >
           <Plus className="w-4 h-4" aria-hidden="true" />
-          <span>Add Another Medicine</span>
+          <span>Add another medicine</span>
         </button>
 
         {hasNegative && (
@@ -317,9 +307,9 @@ export function FlowCGodownWizard({
           type="button"
           disabled={hasNegative || hasIncomplete}
           onClick={onNext}
-          className="w-full min-h-[54px] px-5 rounded-2xl bg-[#15803D] hover:bg-[#166534] disabled:bg-slate-200 disabled:text-slate-500 text-white text-base font-bold inline-flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer disabled:cursor-not-allowed"
+          className="button-primary w-full"
         >
-          <span>Next: Review &amp; Confirm</span>
+          <span>Check entry</span>
           <ArrowRight className="w-5 h-5" aria-hidden="true" />
         </button>
       </div>
@@ -331,13 +321,12 @@ export function FlowCGodownWizard({
     <div className="space-y-5">
       <div className="space-y-1">
         <h1 className="text-2xl font-extrabold tracking-tight text-slate-950">
-          Review Transfer
+          Check transfer
         </h1>
-        <p className="text-sm text-slate-600">
-          {formatDisplayDate(entryDate)} ·{' '}
+        <p className="text-base text-slate-700">
           {isIncoming
-            ? 'Received from Godown → Mill (+)'
-            : 'Returned from Mill → Godown (-)'}
+            ? 'Godown → Mill (+)'
+            : 'Mill → Godown (−)'}
         </p>
       </div>
 
@@ -358,10 +347,10 @@ export function FlowCGodownWizard({
             className="px-5 py-4 flex items-center justify-between gap-4"
           >
             <div className="min-w-0">
-              <div className="text-base font-bold text-slate-950 truncate">
+              <div className="text-base font-bold text-slate-950 [overflow-wrap:anywhere]">
                 {item.medicineName}
               </div>
-              <div className="text-xs font-mono text-slate-500 tabular-nums mt-0.5">
+              <div className="text-base font-mono text-slate-500 tabular-nums mt-0.5">
                 {formatQty(item.currentMillStock)} →{' '}
                 {formatQty(item.newMillStock)} {item.uom}
               </div>
@@ -384,7 +373,7 @@ export function FlowCGodownWizard({
         type="button"
         disabled={submitting}
         onClick={onConfirmSave}
-        className="w-full min-h-[56px] px-5 rounded-2xl bg-[#15803D] hover:bg-[#166534] disabled:bg-slate-300 text-white text-base font-bold inline-flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer disabled:cursor-not-allowed"
+        className="button-primary w-full"
       >
         {submitting ? (
           <>
@@ -394,7 +383,7 @@ export function FlowCGodownWizard({
         ) : (
           <>
             <Check className="w-5 h-5" aria-hidden="true" />
-            <span>Confirm &amp; Save</span>
+            <span>Save entry</span>
           </>
         )}
       </button>

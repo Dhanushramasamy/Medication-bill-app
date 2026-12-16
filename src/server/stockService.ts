@@ -340,7 +340,7 @@ export async function deleteMedicine(id: string): Promise<MedicineCatalogRecord[
   return fetchMedicineCatalog();
 }
 
-function buildSupabaseSummary(records: SubmissionRecord[]): StockSummaryResponse {
+function buildSupabaseSummary(records: SubmissionRecord[], selectedDate?: string): StockSummaryResponse {
   const byName = new Map<string, MedicineStockItem>();
   for (const med of MASTER_MEDICINES) byName.set(med.name.toLowerCase(), { name: med.name, uom: med.uom, openingStock: 0, fromGodown: 0, batches: createEmptyBatchUsage(), batchUsage: 0, closingStock: 0 });
   const completedSetsByDate: Record<string, BatchGroupLabel[]> = {};
@@ -354,7 +354,7 @@ function buildSupabaseSummary(records: SubmissionRecord[]): StockSummaryResponse
   }
   const stocks = Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));
   const total = (field: 'openingStock' | 'fromGodown' | 'batchUsage' | 'closingStock') => roundQty(stocks.reduce((sum, item) => sum + item[field], 0));
-  const summary: StockSummaryResponse = { source: 'supabase', kpis: { reportDate: records[0]?.entryDate ?? getISTDateString(0), totalOpeningStock: total('openingStock'), totalFromGodown: total('fromGodown'), totalBatchUsage: total('batchUsage'), totalClosingStock: total('closingStock'), activeMedicineCount: stocks.filter((item) => item.closingStock > 0).length }, stocks, recentSubmissions: records.slice(0, 50), completedSetsByDate, whatsappSummaryText: '' };
+  const summary: StockSummaryResponse = { source: 'supabase', kpis: { reportDate: selectedDate ?? records[0]?.entryDate ?? getISTDateString(0), totalOpeningStock: total('openingStock'), totalFromGodown: total('fromGodown'), totalBatchUsage: total('batchUsage'), totalClosingStock: total('closingStock'), activeMedicineCount: stocks.filter((item) => item.closingStock > 0).length }, stocks, recentSubmissions: records.slice(0, 50), completedSetsByDate, whatsappSummaryText: '' };
   summary.whatsappSummaryText = formatLiveStockWhatsApp(summary);
   return summary;
 }
@@ -366,7 +366,7 @@ async function fetchSupabaseSummary(reportDateFilter?: string): Promise<StockSum
   const rows = (await res.json()) as Array<{ id: string; entry_date: string; entry_type: EntryType; created_at: string; completed_sets: BatchGroupLabel[]; transfer_direction?: 'in' | 'out'; items: MedicineSubmissionItem[] }>;
   const records: SubmissionRecord[] = rows.map((row) => ({ id: row.id, timestampIST: row.created_at, entryType: row.entry_type, entryDate: row.entry_date, rowsAppended: 1, completedSets: row.completed_sets ?? [], transferDirection: row.transfer_direction, items: (row.items ?? []).map((item) => ({ ...item, uom: getMedicineUom(item.medicineName) })), totalFromGodown: roundQty((row.items ?? []).reduce((sum, item) => sum + item.fromGodown, 0)), totalBatchUsage: roundQty((row.items ?? []).reduce((sum, item) => sum + item.totalBatchUsage, 0)), whatsappText: '' }));
   for (const record of records) record.whatsappText = formatSubmissionWhatsApp(record);
-  const summary = buildSupabaseSummary(reportDateFilter ? records.filter((record) => record.entryDate === reportDateFilter) : records);
+  const summary = buildSupabaseSummary(reportDateFilter ? records.filter((record) => record.entryDate === reportDateFilter) : records, reportDateFilter);
   return summary;
 }
 

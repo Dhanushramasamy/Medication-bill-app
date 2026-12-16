@@ -1,6 +1,5 @@
 import { CheckCircle2, Home, MessageSquareShare } from 'lucide-react';
 import {
-  formatDisplayDate,
   formatQty,
   formatSignedGodown,
 } from '../lib/sheetSchema';
@@ -28,7 +27,7 @@ export function WizardSuccessScreen({
           Saved Successfully
         </h1>
         <p className="text-sm text-slate-600">
-          {formatDisplayDate(submission.entryDate)} · {submission.entryType}
+          {submission.entryType}
           {submission.completedSets && submission.completedSets.length > 0
             ? ` · ${submission.completedSets.join(', ')} Grinding Complete`
             : ''}
@@ -54,10 +53,10 @@ export function WizardSuccessScreen({
               className="px-5 py-3.5 flex items-center justify-between gap-4"
             >
               <div className="min-w-0">
-                <div className="text-sm sm:text-base font-bold text-slate-950 truncate">
+                <div className="text-base font-bold text-slate-950 [overflow-wrap:anywhere]">
                   {item.medicineName}
                 </div>
-                <div className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+                <div className="text-base text-slate-600 font-mono tabular-nums mt-0.5">
                   Open {formatQty(item.effectiveOpening)}
                   {item.fromGodown !== 0 &&
                     ` · Godown ${formatSignedGodown(item.fromGodown)}`}

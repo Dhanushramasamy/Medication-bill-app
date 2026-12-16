@@ -6,12 +6,14 @@ import type { MedicineStockItem } from '../types/inventory';
 interface MedicineComboboxProps {
   id: string;
   value: string;
-  stocks: MedicineStockItem[];
+  stocks: Pick<MedicineStockItem, 'name' | 'uom' | 'closingStock'>[];
+  kind?: 'medicine' | 'material';
   usedMedicineNames: Set<string>;
   onChange: (medicineName: string) => void;
 }
 
 export function MedicineCombobox({
+  kind = 'medicine',
   id,
   value,
   stocks,
@@ -91,14 +93,27 @@ export function MedicineCombobox({
     <div ref={containerRef} className="relative">
       <label
         htmlFor={id}
-        className="block text-xs font-semibold text-slate-700 mb-1.5"
+        className="sr-only"
       >
-        Medicine Name
+        {kind === 'medicine' ? 'Medicine' : 'Material'}
       </label>
 
-      <div className="relative flex items-center">
+      {value && !open ? (
+        <div className="flex items-center gap-1 rounded-xl border border-slate-300 bg-slate-50">
+          <button type="button" id={id} aria-label={`Change ${kind}, ${value}`}
+            className="flex min-h-14 min-w-0 flex-1 items-center justify-between gap-2 p-3 text-left text-lg font-extrabold"
+            onClick={() => { setQuery(''); setOpen(true); }}>
+            <span className="[overflow-wrap:anywhere]">{value}</span>
+            <ChevronDown className="size-5 shrink-0" />
+          </button>
+          <button type="button" aria-label={`Clear ${kind}`} className="grid size-12 shrink-0 place-items-center text-slate-700"
+            onClick={() => { onChange(''); setQuery(''); }}>
+            <X className="size-5" />
+          </button>
+        </div>
+      ) : <div className="relative flex items-center">
         <Search
-          className="w-4 h-4 text-slate-400 absolute left-3.5 pointer-events-none"
+          className="w-4 h-4 text-slate-600 absolute left-3.5 pointer-events-none"
           aria-hidden="true"
         />
         <input
@@ -110,7 +125,8 @@ export function MedicineCombobox({
           aria-autocomplete="list"
           aria-controls={`${id}-listbox`}
           autoComplete="off"
-          placeholder="Search 86 medicines (e.g. Choline, Livin H)..."
+          placeholder="Choose"
+          autoFocus={!!value && open}
           value={query}
           onFocus={() => {
             setOpen(true);
@@ -123,33 +139,33 @@ export function MedicineCombobox({
             setOpen(true);
           }}
           onKeyDown={handleKeyDown}
-          className="w-full min-h-[48px] pl-10 pr-16 rounded-xl bg-slate-50 border border-slate-300 text-sm sm:text-base font-medium text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#15803D] focus:ring-2 focus:ring-[#15803D]/20 focus:outline-none transition-colors"
+          className="w-full min-h-[48px] pl-10 pr-24 rounded-xl bg-slate-50 border border-slate-300 text-lg font-bold text-slate-900 placeholder:text-slate-600 focus:bg-white focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--tint)] focus:outline-none transition-colors"
         />
 
         <div className="absolute right-1.5 flex items-center gap-0.5">
           {query && (
             <button
               type="button"
-              aria-label="Clear medicine selection"
+              aria-label={`Clear ${kind}`}
               onClick={() => {
                 onChange('');
                 setQuery('');
                 setOpen(true);
                 inputRef.current?.focus();
               }}
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors cursor-pointer"
+              className="size-11 flex items-center justify-center rounded-lg text-slate-600 hover:text-slate-700 hover:bg-slate-200/70 transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           )}
           <button
             type="button"
-            aria-label="Toggle medicine list"
+            aria-label={`Show ${kind} list`}
             onClick={() => {
-              setOpen((prev) => !prev);
-              inputRef.current?.focus();
+              if (!open) inputRef.current?.focus();
+              setOpen(!open);
             }}
-            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 transition-colors cursor-pointer"
+            className="size-11 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 transition-colors cursor-pointer"
           >
             <ChevronDown
               className={`w-4 h-4 transition-transform duration-150 ${
@@ -158,17 +174,17 @@ export function MedicineCombobox({
             />
           </button>
         </div>
-      </div>
+      </div>}
 
       {open && (
         <ul
           id={`${id}-listbox`}
           role="listbox"
-          className="absolute z-40 mt-1.5 w-full max-h-72 overflow-y-auto rounded-xl bg-white border border-slate-200 shadow-lg divide-y divide-slate-100"
+          className="absolute z-30 mt-1.5 w-full max-h-[min(40dvh,18rem)] overflow-y-auto rounded-xl bg-white border border-slate-200 shadow-lg divide-y divide-slate-100"
         >
           {filtered.length === 0 ? (
             <li className="px-4 py-4 text-sm text-slate-500 text-center">
-              No medicine matching &ldquo;{query}&rdquo;
+              No {kind} matching &ldquo;{query}&rdquo;
             </li>
           ) : (
             filtered.map((item, idx) => {
@@ -182,14 +198,12 @@ export function MedicineCombobox({
                   key={item.name}
                   role="option"
                   aria-selected={isSelected}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    selectItem(item.name);
-                  }}
+                  onMouseDown={e => e.preventDefault()}
+                  onClick={() => selectItem(item.name)}
                   onMouseEnter={() => setActiveIndex(idx)}
-                  className={`min-h-[48px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                  className={`min-h-[52px] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 cursor-pointer transition-colors ${
                     isHighlighted
-                      ? 'bg-emerald-50/80 text-slate-950'
+                      ? 'bg-[var(--tint)] text-slate-950'
                       : 'bg-white text-slate-900 hover:bg-slate-50'
                   }`}
                 >
@@ -201,11 +215,11 @@ export function MedicineCombobox({
                       />
                     )}
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold truncate">
+                      <div className="text-base font-bold [overflow-wrap:anywhere]">
                         {item.name}
                       </div>
                       {isDuplicateElsewhere && (
-                        <div className="text-[11px] font-medium text-amber-700">
+                        <div className="text-sm font-medium text-amber-700">
                           Already added in another card
                         </div>
                       )}
@@ -215,7 +229,7 @@ export function MedicineCombobox({
                     <span
                       className={`text-sm font-mono font-semibold tabular-nums ${
                         item.closingStock <= 0
-                          ? 'text-slate-400'
+                          ? 'text-slate-600'
                           : item.closingStock <= 10
                           ? 'text-amber-700'
                           : 'text-slate-800'

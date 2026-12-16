@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, RefreshCw, LockKeyhole, Pill, Truck } from 'lucide-react';
+import { AlertTriangle, RefreshCw, LockKeyhole } from 'lucide-react';
 import { getMedicineUom, MASTER_MEDICINES } from './data/medicines';
 import {
   BATCH_FIELDS,
   createEmptyBatchUsage,
   getBatchGroupByLabel,
   getISTDateString,
+  formatQty,
   parseDecimalInput,
 } from './lib/sheetSchema';
 import type {
@@ -38,7 +39,7 @@ import { WhatsAppModal } from './components/WhatsAppModal';
 import { PreviousDataPage } from './components/PreviousDataPage';
 import { MedicineManagementPage } from './components/MedicineManagementPage';
 import { MaterialsPage } from './components/MaterialsPage';
-import { BackToSections } from './components/SharedFlowUI';
+import { SectionChooser } from './components/SharedFlowUI';
 
 let idSeq = 1;
 function nextId(prefix: string): string {
@@ -103,7 +104,6 @@ export default function App() {
   const [section, setSection] = useState<'choose' | 'medication' | 'materials'>('choose');
 
   // Step 1 Date State
-  const [entryType, setEntryType] = useState<EntryType>("Today's Entry");
   const [entryDate, setEntryDate] = useState<string>(() => getISTDateString(0));
 
   // Flow A State (Log by Connected Batch Groups)
@@ -220,7 +220,10 @@ export default function App() {
     return stockData?.completedSetsByDate?.[entryDate] ?? [];
   }, [stockData, entryDate]);
 
+  const entryType: EntryType = entryDate === getISTDateString() ? "Today's Entry" : 'Missed / Past Date Entry';
+
   function resetToHome() {
+    setShowPreviousData(false);
     setFlow(null);
     setStep(1);
     setSubmitError(null);
@@ -235,16 +238,6 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  function handleChangeDateMode(mode: 'today' | 'past') {
-    if (mode === 'today') {
-      setEntryType("Today's Entry");
-      setEntryDate(getISTDateString(0));
-    } else {
-      setEntryType('Missed / Past Date Entry');
-      setEntryDate(getISTDateString(-1));
-    }
-  }
-
   function hasDraftValues() {
     return setLines.some((line) => line.medicineName.trim() || Object.values(line.quantities).some(Boolean)) ||
       queuedMedEntries.some((entry) => entry.medicineName.trim() || Object.values(entry.batches).some(Boolean)) ||
@@ -254,9 +247,7 @@ export default function App() {
 
   function handleChangeEntryDate(nextDate: string) {
     if (!nextDate || nextDate === entryDate) return;
-    if (hasDraftValues() && !window.confirm(`You have entered values for ${entryDate}. Change the entry date? Unsaved values will be cleared.`)) return;
     setEntryDate(nextDate);
-    setEntryType(nextDate === getISTDateString(0) ? "Today's Entry" : 'Missed / Past Date Entry');
     if (hasDraftValues()) resetToHome();
   }
 
@@ -264,7 +255,7 @@ export default function App() {
     setSubmitError(null);
     setFlow(nextFlow);
     // Medicine management is a page, not a wizard step.
-    setStep(nextFlow === 'manageMedicines' || nextFlow === 'materials' ? 1 : 2);
+    setStep(nextFlow === 'manageMedicines' ? 1 : 2);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -498,15 +489,6 @@ export default function App() {
     void submitPayload(payload);
   }
 
-  const flowTitle =
-    flow === 'set'
-      ? 'By Batch Group'
-      : flow === 'medicine'
-      ? 'By Medicine'
-      : flow === 'godown'
-      ? 'Godown Transfer'
-      : undefined;
-
   const loadSummaryForDate = useCallback(async (date: string): Promise<StockSummaryResponse> => {
     const response = await fetch(`/api/summary?date=${encodeURIComponent(date)}`, { cache: 'no-store' });
     const data = await response.json() as StockSummaryResponse & { error?: string };
@@ -518,42 +500,49 @@ export default function App() {
     return <div className="min-h-screen bg-slate-50 flex items-center justify-center p-5"><div className="w-full max-w-xl bg-white rounded-3xl border border-slate-200 p-7 shadow-sm space-y-5"><div className="w-16 h-16 rounded-2xl bg-green-50 flex items-center justify-center"><LockKeyhole className="w-8 h-8 text-[#15803D]" /></div><div><h1 className="text-3xl font-extrabold text-slate-950">NSR Poultry Farm</h1><p className="text-lg text-slate-600 mt-1">Enter the password to open the app.</p></div><input autoFocus type="password" value={accessPassword} onChange={e => setAccessPassword(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { if (accessPassword === 'raja123') { setAccessGranted(true); setAccessError(''); } else setAccessError('Wrong password. Try again.'); } }} placeholder="Password" className="input" />{accessError && <p className="text-red-700 font-bold">{accessError}</p>}<button type="button" onClick={() => { if (accessPassword === 'raja123') { setAccessGranted(true); setAccessError(''); } else setAccessError('Wrong password. Try again.'); }} className="button-primary w-full">Open app</button></div></div>;
   }
 
-  if (section === 'choose') {
-    return <div className="min-h-screen bg-slate-50 flex items-center justify-center p-5"><div className="w-full max-w-2xl space-y-6"><div className="text-center"><h1 className="text-4xl font-extrabold text-slate-950">What do you want to open?</h1><p className="text-lg text-slate-600 mt-2">Choose one section.</p></div><div className="grid gap-4 sm:grid-cols-2"><button type="button" onClick={() => setSection('medication')} className="min-h-[180px] rounded-3xl border border-slate-200 bg-white p-6 text-left hover:border-[#15803D] cursor-pointer"><div className="w-14 h-14 rounded-2xl bg-green-50 flex items-center justify-center mb-5"><Pill className="w-8 h-8 text-[#15803D]" /></div><h2 className="text-2xl font-extrabold">Medication tracking</h2><p className="text-base text-slate-600 mt-2">Track medicine stock and daily use.</p></button><button type="button" onClick={() => setSection('materials')} className="min-h-[180px] rounded-3xl border border-slate-200 bg-white p-6 text-left hover:border-[#15803D] cursor-pointer"><div className="w-14 h-14 rounded-2xl bg-green-50 flex items-center justify-center mb-5"><Truck className="w-8 h-8 text-[#15803D]" /></div><h2 className="text-2xl font-extrabold">Materials tracking</h2><p className="text-base text-slate-600 mt-2">Track lorry loads and grinding materials.</p></button></div></div></div>;
-  }
+  if (section === 'choose') return <SectionChooser onSelect={choice => {
+    setEntryDate(getISTDateString());
+    setSection(choice);
+    window.scrollTo(0, 0);
+  }} />;
 
-  if (section === 'materials') return (
-    <WizardShell
-      title="NSR Mill Materials"
-      step={1}
-      totalSteps={4}
-      canGoBack={false}
-      onBack={() => setSection('choose')}
-      onHome={() => setSection('choose')}
-      showShare={false}
-    >
-      <MaterialsPage onBack={() => setSection('choose')} />
-    </WizardShell>
-  );
+  if (section === 'materials') return <MaterialsPage onBack={() => setSection('choose')} />;
+
+  const home = !flow && !showPreviousData;
+  function openReport() {
+    setModalSubmission(null);
+    setModalMode('live_summary');
+    setModalOpen(true);
+  }
 
   return (
     <>
+      {showPreviousData && !flow ? (
+        <PreviousDataPage
+          key={entryDate}
+          submissions={stockData?.recentSubmissions ?? []}
+          date={entryDate}
+          onDateChange={handleChangeEntryDate}
+          onShare={openReport}
+          onBack={resetToHome}
+          onSaveEdit={handleSavePreviousEdit}
+          onDeleteItem={handleDeleteItem}
+          onDeleteGroup={handleDeleteGroup}
+          onDeleteGroupItem={handleDeleteGroupItem}
+          onDeleteEntry={handleDeleteEntry}
+          onAddSet={() => { setShowPreviousData(false); handleSelectFlow('set'); }}
+          refreshKey={dataRevision}
+        />
+      ) : (
       <WizardShell
-        step={step === 5 ? 0 : step}
-        totalSteps={4}
-        flowTitle={step >= 2 && step <= 4 ? flowTitle : undefined}
-        canGoBack={step >= 2 && step <= 4}
-        onBack={handleBack}
-        onHome={resetToHome}
-        onOpenWhatsAppSummary={() => {
-          setModalSubmission(null);
-          setModalMode('live_summary');
-          setModalOpen(true);
-        }}
-        // The home page already has one clear date selector. Show the compact
-        // confirmation banner only after the user opens an entry flow.
-        entryDate={flow ? entryDate : undefined}
-        onChangeEntryDate={flow ? handleChangeEntryDate : undefined}
+        section="medication"
+        backLabel={home ? 'Back to sections' : step > 2 && step < 5 ? 'Back' : 'Back to home'}
+        onBack={home ? () => setSection('choose') : step === 1 ? resetToHome : handleBack}
+        onOpenWhatsAppSummary={openReport}
+        entryDate={flow === 'manageMedicines' ? undefined : entryDate}
+        onChangeEntryDate={step === 5 ? undefined : handleChangeEntryDate}
+        hasDraft={hasDraftValues()}
+        busy={submitting}
       >
         {loadError && (
           <div
@@ -578,49 +567,22 @@ export default function App() {
           </div>
         )}
 
-        {step === 1 && showPreviousData && !flow && (
-          <PreviousDataPage
-            submissions={stockData?.recentSubmissions ?? []}
-            date={entryDate}
-            onDateChange={setEntryDate}
-            onBack={() => setShowPreviousData(false)}
-            onSaveEdit={handleSavePreviousEdit}
-            onDeleteItem={handleDeleteItem}
-            onDeleteGroup={handleDeleteGroup}
-            onDeleteGroupItem={handleDeleteGroupItem}
-            onDeleteEntry={handleDeleteEntry}
-            onAddSet={() => { setShowPreviousData(false); handleSelectFlow('set'); }}
-            refreshKey={dataRevision}
-          />
-        )}
-
-        {flow === 'manageMedicines' && step === 1 && <MedicineManagementPage medicines={databaseMedicines} onBack={resetToHome} onRefresh={refreshAllData} />}
-
-        {flow === 'materials' && step === 1 && <MaterialsPage onBack={resetToHome} />}
-
-        {step === 1 && !showPreviousData && !flow && (
-          <div className="space-y-6">
-            <BackToSections onClick={() => setSection('choose')} />
-            <Step1Home
-              entryType={entryType}
-              entryDate={entryDate}
-              kpis={stockData?.kpis ?? null}
-              loadingStock={loadingStock}
-              refreshingStock={refreshingStock}
-              completedSetsCount={completedSetsForDate.length}
-              onChangeDateMode={handleChangeDateMode}
-              onChangeEntryDate={setEntryDate}
-              onRefreshStock={() => void loadStock(true)}
-              onSelectFlow={handleSelectFlow}
-              onOpenPreviousData={() => setShowPreviousData(true)}
-            />
-          </div>
-        )}
+        {flow === 'manageMedicines' && <MedicineManagementPage medicines={databaseMedicines} onRefresh={refreshAllData} />}
+        {home && <Step1Home
+          section="medication"
+          stock={stockData ? formatQty(stockData.kpis.totalClosingStock) : '—'}
+          loading={loadingStock}
+          refreshing={refreshingStock}
+          onRefresh={() => void loadStock(true)}
+          onBatch={() => handleSelectFlow('set')}
+          onStock={() => handleSelectFlow('godown')}
+          onPast={() => { setShowPreviousData(true); window.scrollTo(0, 0); }}
+          onManage={() => handleSelectFlow('manageMedicines')}
+        />}
 
         {flow === 'set' && (step === 2 || step === 3 || step === 4) && (
           <FlowASetWizard
             step={step}
-            entryDate={entryDate}
             selectedGroups={selectedGroups}
             completedSetsForDate={completedSetsForDate}
             lines={setLines}
@@ -678,7 +640,7 @@ export default function App() {
             submitting={submitting}
             submitError={submitError}
             onSelectMedicine={(medicineName) => {
-              const selectedDate = entryType === "Today's Entry" ? getISTDateString(0) : entryDate;
+              const selectedDate = entryDate;
               const existing = stockData?.recentSubmissions
                 ?.filter((submission) => submission.entryDate === selectedDate)
                 .flatMap((submission) => submission.items.map((item, itemIndex) => ({ submission, item, itemIndex })))
@@ -752,7 +714,6 @@ export default function App() {
         {flow === 'godown' && (step === 2 || step === 3 || step === 4) && (
           <FlowCGodownWizard
             step={step}
-            entryDate={entryDate}
             direction={godownDirection}
             lines={godownLines}
             stocks={stocks}
@@ -795,7 +756,7 @@ export default function App() {
             onBackHome={resetToHome}
           />
         )}
-      </WizardShell>
+      </WizardShell>)}
 
       <WhatsAppModal
         open={modalOpen}
@@ -804,7 +765,7 @@ export default function App() {
         kpis={stockData?.kpis ?? null}
         stocks={stocks}
         liveSummaryText={stockData?.whatsappSummaryText ?? ''}
-        reportDate={stockData?.kpis.reportDate ?? getISTDateString(0)}
+        reportDate={entryDate}
         onLoadSummary={loadSummaryForDate}
         onClose={() => setModalOpen(false)}
       />

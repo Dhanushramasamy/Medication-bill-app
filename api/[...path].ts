@@ -1,7 +1,8 @@
 import {
   addGrinding,
   addLoad,
-  addMaterial,
+  saveMaterial,
+  removeMaterial,
   fetchMaterials,
 } from '../src/server/materialService.ts';
 import {
@@ -34,7 +35,11 @@ export default async function handler(req: Request, res: Response) {
       const body = (req.body ?? {}) as Record<string, unknown>;
       return res.json({ medicines: await saveMedicine(String(body.oldName ?? ''), String(body.name ?? ''), body.uom === 'lit' ? 'lit' : 'kg') });
     }
-    if (req.method === 'POST' && path === 'materials/catalog') return res.json({ material: await addMaterial(String((req.body as Record<string, unknown> | undefined)?.name ?? '')) });
+    const materialId = /^materials\/catalog\/([^/]+)$/.exec(path)?.[1];
+    if ((req.method === 'POST' && path === 'materials/catalog') || (req.method === 'PATCH' && materialId)) {
+      return res.json({ material: await saveMaterial((req.body as { name?: unknown })?.name, materialId) });
+    }
+    if (req.method === 'DELETE' && materialId) return res.json({ material: await removeMaterial(materialId) });
     if (req.method === 'POST' && path === 'materials/loads') return res.json(await addLoad(req.body as Parameters<typeof addLoad>[0]));
     if (req.method === 'POST' && path === 'materials/grinding') return res.json(await addGrinding(req.body as Parameters<typeof addGrinding>[0]));
     if (req.method === 'POST' && path === 'submit') return res.json(await submitInventoryEntries(req.body));

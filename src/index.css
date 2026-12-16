@@ -49,3 +49,29 @@
 .button-primary, .button-secondary { min-height: 46px; padding: 0.65rem 0.9rem; border-radius: 0.75rem; display: inline-flex; align-items: center; justify-content: center; gap: 0.45rem; font-weight: 800; cursor: pointer; }
 .button-primary { background: #15803d; color: white; }
 .button-secondary { border: 1px solid #cbd5e1; background: white; color: #334155; }
+
+[data-section="medication"] { --accent: #00634f; --tint: #def6ec; }
+[data-section="materials"] { --accent: #1849a0; --tint: #e4eeff; }
+[data-section] .button-primary {
+  background: var(--accent);
+  min-height: 54px;
+  font-size: 1.125rem;
+}
+[data-section] .button-secondary { min-height: 48px; }
+[data-section] button:disabled { cursor: default; opacity: .6; }
+[data-section] button:focus-visible { outline: 3px solid #d97706; outline-offset: 2px; }
+main[data-section] input, [data-section] :is(input, select):not([type="radio"], [type="checkbox"]) {
+  min-width: 0;
+  font-size: max(1.125rem, 16px);
+  scroll-margin-block: 10rem 6rem;
+}
+[data-section] main { padding-bottom: max(2rem, env(safe-area-inset-bottom)); }
+[data-section] main :is(h1,h2,h3,strong) { overflow-wrap: anywhere; }
+[data-section] .stock-header { padding-top: env(safe-area-inset-top); }
+@media (max-width: 359px) {
+  [data-section] main { padding-inline: .75rem; }
+  [data-section] .stock-header button { padding-inline: .5rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; }
+}

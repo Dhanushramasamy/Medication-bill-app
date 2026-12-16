@@ -1,37 +1,172 @@
-import type { ReactNode } from 'react';
-import { ArrowLeft, Calendar, Check, CheckCircle2, ChevronRight } from 'lucide-react';
-import { formatDisplayDate, getISTDateString } from '../lib/sheetSchema';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ArrowRight, CalendarDays, Check, CheckCircle2, ChevronRight, CircleAlert, History, Pill, Wheat } from 'lucide-react';
+import { BATCH_FIELDS, formatDisplayDate, formatQty, getISTDateString } from '../lib/sheetSchema';
+import type { BatchGroupLabel } from '../types/inventory';
 
-export function BackToSections({ onClick }: { onClick: () => void }) {
-  return (
-    <button type="button" onClick={onClick} className="button-secondary hover:bg-slate-50">
-      <ArrowLeft className="w-5 h-5" aria-hidden="true" />
-      Back to sections
-    </button>
-  );
+export const sections = {
+  medication: { title: 'Medicines', icon: Pill, hint: 'Use or move stock' },
+  materials: { title: 'Materials', icon: Wheat, hint: 'Feed and lorry loads' },
+};
+export type Section = keyof typeof sections;
+
+export function SectionChooser({ onSelect }: { onSelect: (section: Section) => void }) {
+  return <main className="mx-auto flex min-h-dvh max-w-xl flex-col justify-center gap-5 px-5 py-8">
+    <div>
+      <p className="mb-2 text-lg font-bold text-slate-600">NSR Poultry Farm</p>
+      <h1 className="text-3xl font-extrabold">Choose a section</h1>
+    </div>
+    {(Object.keys(sections) as Section[]).map(key => {
+      const { title, icon: Icon, hint } = sections[key];
+      return <button type="button" key={key} data-section={key} onClick={() => onSelect(key)}
+        className="flex min-h-36 w-full cursor-pointer items-center gap-3 rounded-3xl bg-[var(--accent)] p-4 text-left text-white shadow-sm active:scale-[.98] sm:gap-5 sm:p-6">
+        <span className="grid size-16 shrink-0 place-items-center rounded-2xl bg-white text-[var(--accent)]"><Icon className="size-10" /></span>
+        <span className="min-w-0 flex-1"><strong className="block text-2xl font-extrabold">{title}</strong>
+          <span className="mt-1 block text-base leading-snug">{hint}</span>
+        </span>
+        <ChevronRight className="size-7 shrink-0" />
+      </button>;
+    })}
+  </main>;
 }
 
-interface DateSelectorProps {
+interface DateProps {
   date: string;
-  isToday: boolean;
-  onToday: () => void;
-  onMissedDay: () => void;
-  onDateChange: (date: string) => void;
+  onChange?: (date: string) => void;
+  disabled?: boolean;
+  hasDraft?: boolean;
   label?: string;
 }
 
-export function DateSelector({ date, isToday, onToday, onMissedDay, onDateChange, label = 'Choose date' }: DateSelectorProps) {
-  return <section className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3"><div className="flex items-center justify-between gap-2"><span className="text-base font-bold text-slate-700">Date</span><span className="text-base font-bold text-slate-950">{formatDisplayDate(date)}</span></div><div role="radiogroup" aria-label={label} className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl"><button type="button" role="radio" aria-checked={isToday} onClick={onToday} className={`min-h-[50px] px-3 rounded-lg text-base font-bold cursor-pointer ${isToday ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'}`}>Today</button><button type="button" role="radio" aria-checked={!isToday} onClick={onMissedDay} className={`min-h-[50px] px-3 rounded-lg text-base font-bold cursor-pointer ${!isToday ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'}`}>Missed day</button></div>{!isToday && <div className="pt-1 flex items-center gap-3"><Calendar className="w-5 h-5 text-slate-500" aria-hidden="true" /><input type="date" aria-label={label} max={getISTDateString(0)} value={date} onChange={event => onDateChange(event.target.value)} className="flex-1 min-h-[50px] px-3 rounded-xl bg-slate-50 border border-slate-300 text-base font-bold text-slate-950" /></div>}</section>;
-}
-
-export function EntryDateBanner({ date, onChange, className = '' }: { date: string; onChange: (date: string) => void; className?: string }) {
-  return <div className={`bg-emerald-50 border-y border-emerald-200 ${className}`}><div className="max-w-xl mx-auto px-4 sm:px-6 py-3 flex items-center gap-3"><div className="min-w-0 flex-1"><div className="text-xs font-bold uppercase tracking-wide text-emerald-800">Entry date</div><div className="text-lg font-extrabold text-slate-950">{formatDisplayDate(date)}</div></div><label className="shrink-0 text-sm font-bold text-emerald-900">Change<input aria-label="Change entry date" type="date" value={date} onChange={event => onChange(event.target.value)} max={getISTDateString(0)} className="ml-2 min-h-[40px] rounded-lg border border-emerald-300 bg-white px-2 font-bold text-slate-950" /></label></div></div>;
+export function DateControl({ date, onChange, disabled, hasDraft, label = 'Change date' }: DateProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [next, setNext] = useState(date);
+  const [today, setToday] = useState(() => getISTDateString());
+  useEffect(() => {
+    const check = () => setToday(getISTDateString());
+    const timer = window.setInterval(check, 30000);
+    window.addEventListener('focus', check);
+    return () => { clearInterval(timer); window.removeEventListener('focus', check); };
+  }, []);
+  const past = date !== today;
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(next) && next <= today && next !== date;
+  const weekday = new Date(date + 'T00:00:00Z').toLocaleDateString('en-IN', { weekday: 'short', timeZone: 'UTC' });
+  const Icon = past ? History : CalendarDays;
+  const dateContent = <>
+    <Icon className="size-7 shrink-0" />
+    <span className="min-w-0 flex-1 text-left leading-tight" aria-live="polite">
+      <span className="block font-bold">{past ? 'Past day' : 'Today'} · {weekday}</span>
+      <strong className="block text-[1.35rem] font-extrabold tabular-nums leading-tight">{formatDisplayDate(date)}</strong>
+    </span>
+  </>;
+  return <div className={past ? 'border-b-2 border-amber-500 bg-amber-100 text-amber-950' : 'border-b border-slate-200 bg-white text-slate-950'}>
+    {onChange ? <button type="button" disabled={disabled} aria-label={label + ', ' + (past ? 'Past day' : 'Today') + ', ' + formatDisplayDate(date)}
+      onClick={() => { setNext(date); dialog.current?.showModal(); }}
+      className="mx-auto flex min-h-[76px] w-full max-w-xl cursor-pointer items-center gap-3 px-4 py-2 sm:px-6">
+      {dateContent}
+      <span className="flex min-h-12 items-center gap-1 rounded-xl border border-current bg-white px-3 font-bold">
+        Change <ChevronRight className="size-4" />
+      </span>
+    </button> : <div className="mx-auto flex max-w-xl items-center gap-3 px-4 py-3 sm:px-6">{dateContent}</div>}
+    <dialog ref={dialog} aria-label={label} className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-3xl bg-white p-5 text-slate-950 shadow-xl backdrop:bg-slate-950/50">
+      <form className="space-y-4" onSubmit={e => {
+        e.preventDefault();
+        if (!valid || disabled || next > getISTDateString()) return;
+        dialog.current?.close();
+        onChange?.(next);
+      }}>
+        <h2 className="text-2xl font-extrabold">{label}</h2>
+        <div className="grid grid-cols-2 gap-2">
+          {['Today', 'Yesterday'].map((text, i) => {
+            const day = getISTDateString(-i);
+            return <button key={text} type="button" aria-pressed={next === day} onClick={() => setNext(day)}
+              className="button-secondary flex-col !gap-0 aria-pressed:!bg-slate-900 aria-pressed:!text-white">
+              {text}<span className="text-sm">{formatDisplayDate(day).slice(0,6)}</span>
+            </button>;
+          })}
+        </div>
+        <label className="block font-bold">Choose date
+          <input type="date" required value={next} max={today} onChange={e => setNext(e.target.value)} className="input min-w-0 text-xl" />
+        </label>
+        {next > today && <p role="alert" className="font-bold text-red-800">Choose today or an earlier day.</p>}
+        {valid && hasDraft && <p role="alert" className="flex gap-2 rounded-xl bg-amber-100 p-3 font-bold text-amber-950">
+          <CircleAlert className="shrink-0" />Changing the date clears what you just typed. Saved entries stay safe.
+        </p>}
+        <button className="button-primary w-full" disabled={!valid || disabled}>
+          {valid && <Check />}{valid ? 'Use ' + formatDisplayDate(next) : 'Pick a day'}
+        </button>
+        <button type="button" onClick={() => dialog.current?.close()} className="button-secondary w-full">Cancel</button>
+      </form>
+    </dialog>
+  </div>;
 }
 
 export function FlowActionCard({ icon, title, description, onClick }: { icon: ReactNode; title: string; description: string; onClick: () => void }) {
-  return <button type="button" onClick={onClick} className="w-full min-h-[112px] p-5 bg-white hover:bg-slate-50 border border-slate-200 hover:border-[#15803D] rounded-2xl text-left flex items-center gap-4 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"><div className="w-14 h-14 rounded-xl bg-slate-100 flex items-center justify-center shrink-0">{icon}</div><div className="flex-1 min-w-0 space-y-1"><div className="text-xl font-extrabold text-slate-950 leading-snug">{title}</div><div className="text-base text-slate-700 leading-snug">{description}</div></div><ChevronRight className="w-6 h-6 text-slate-400 shrink-0" aria-hidden="true" /></button>;
+  return <button type="button" onClick={onClick} className="flex min-h-24 w-full cursor-pointer items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3 text-left shadow-sm active:scale-[.98] hover:border-[var(--accent)] sm:p-4">
+    <span className="grid size-13 shrink-0 place-items-center rounded-2xl bg-[var(--tint)] text-[var(--accent)]">{icon}</span>
+    <span className="min-w-0 flex-1">
+      <strong className="block text-xl font-extrabold leading-tight text-slate-950">{title}</strong>
+      <span className="mt-1 block text-base leading-tight text-slate-700">{description}</span>
+    </span>
+    <ChevronRight className="size-6 shrink-0 text-slate-600" />
+  </button>;
 }
 
-export function BatchGroupCard({ label, isSelected, isDone = false, onClick }: { label: string; isSelected: boolean; isDone?: boolean; onClick: () => void }) {
-  return <button type="button" aria-pressed={isSelected} onClick={onClick} className={`min-h-[84px] p-4 rounded-2xl border text-left transition-all active:scale-[0.98] cursor-pointer flex flex-col justify-between ${isSelected ? 'bg-emerald-50 border-[#15803D] ring-2 ring-[#15803D]/25' : 'bg-white border-slate-200 hover:border-slate-400'}`}><div className="flex items-center justify-between gap-2 w-full"><span className="text-xl font-extrabold font-mono text-slate-950">{label}</span><span className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition-colors ${isSelected ? 'bg-[#15803D] text-white' : 'border border-slate-300 bg-white'}`}>{isSelected && <Check className="w-3.5 h-3.5" aria-hidden="true" />}</span></div><div className="mt-2 text-xs">{isDone ? <span className="inline-flex items-center gap-1 font-semibold text-[#15803D]"><CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" /> <span>Grinding Complete</span></span> : <span className="text-slate-500">{isSelected ? 'Selected for grind' : 'Tap to include'}</span>}</div></button>;
+interface GroupProps {
+  selected: BatchGroupLabel[];
+  completed: string[];
+  onToggle: (label: BatchGroupLabel) => void;
+  onToggleAll?: () => void;
+  onNext: () => void;
+}
+
+export function GroupPicker({ selected, completed, onToggle, onToggleAll, onNext }: GroupProps) {
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-1">
+      <div>
+        <h1 className="text-2xl font-extrabold">Batch group</h1>
+        <p className="text-slate-700">{onToggleAll ? 'Pick one or more sets.' : 'Pick one set.'}</p>
+      </div>
+      {onToggleAll && <button className="button-secondary" type="button" onClick={onToggleAll}>
+        {selected.length === BATCH_FIELDS.length ? 'Clear all' : 'Select all'}
+      </button>}
+    </div>
+    <div className="grid grid-cols-2 gap-3">
+      {BATCH_FIELDS.map(({ label }) => {
+        const checked = selected.includes(label);
+        return <button key={label} type="button" aria-pressed={checked} onClick={() => onToggle(label)}
+          className="flex min-h-20 cursor-pointer flex-col justify-center gap-1 rounded-2xl border-2 border-slate-200 bg-white p-3 text-left last:col-span-2 aria-pressed:border-[var(--accent)] aria-pressed:bg-[var(--accent)] aria-pressed:text-white">
+          <span className="flex w-full items-center justify-between gap-1 text-xl font-extrabold">
+            {label}
+            <span className="grid size-6 shrink-0 place-items-center rounded-full border-2 border-current">
+              {checked && <Check className="size-4" strokeWidth={4} />}
+            </span>
+          </span>
+          {completed.includes(label) && <span className="flex items-center gap-1 text-sm font-bold"><CheckCircle2 className="size-4" />Saved</span>}
+        </button>;
+      })}
+    </div>
+    <button type="button" className="button-primary w-full" disabled={!selected.length} onClick={onNext}>
+      {selected.length === 0 ? 'Pick a set' : selected.length === 1 ? 'Next · ' + selected[0] : 'Next · ' + selected.length + ' sets'} <ArrowRight />
+    </button>
+  </div>;
+}
+
+export function entryCount(n: number, noun: string) {
+  const plural = noun === 'entry' ? 'entries' : noun + 's';
+  return `${n} ${n === 1 ? noun : plural}`;
+}
+
+export function DaySummary({ opening, closing, received, used, source, unit = '', children }: {
+  opening: number; closing: number; received: number; used: number; source: string; unit?: string; children?: ReactNode;
+}) {
+  return <section className="space-y-3">
+    <div className="grid grid-cols-2 gap-2">
+      {([['Opening stock', opening], ['Closing stock', closing], [source, received], ['Used in sets', used]] as const).map(([label, value]) =>
+        <div key={label} className="rounded-2xl border border-slate-200 bg-white p-3">
+          <div className="font-bold text-slate-700">{label}</div>
+          <div className="text-xl font-extrabold tabular-nums [overflow-wrap:anywhere]">{formatQty(value)}{unit}</div>
+        </div>)}
+    </div>
+    {children}
+  </section>;
 }

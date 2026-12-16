@@ -1,3 +1,5 @@
+import { WizardShell } from './WizardShell';
+import { DaySummary, entryCount } from './SharedFlowUI';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react';
 import type { BatchGroupLabel, MedicineSubmissionItem, StockSummaryResponse, SubmissionRecord } from '../types/inventory';
@@ -9,6 +11,7 @@ interface Props {
   submissions: SubmissionRecord[];
   date: string;
   onDateChange: (date: string) => void;
+  onShare: () => void;
   onBack: () => void;
   onSaveEdit: (submission: SubmissionRecord, items: MedicineSubmissionItem[]) => Promise<void>;
   onDeleteItem: (submission: SubmissionRecord, index: number) => Promise<void>;
@@ -43,7 +46,7 @@ function jumpTo(id: string) {
 interface ActivityRow { submission: SubmissionRecord; item: MedicineSubmissionItem; index: number; quantity: number }
 interface EditingRow { submission: SubmissionRecord; item: MedicineSubmissionItem; index: number; kind: ActivityKind }
 
-export function PreviousDataPage({ submissions, date, onDateChange, onBack, onSaveEdit, onDeleteItem, onDeleteGroup, onDeleteGroupItem, onDeleteEntry, onAddSet, refreshKey }: Props) {
+export function PreviousDataPage({ submissions, date, onDateChange, onShare, onBack, onSaveEdit, onDeleteItem, onDeleteGroup, onDeleteGroupItem, onDeleteEntry, onAddSet, refreshKey }: Props) {
   const [editing, setEditing] = useState<EditingRow | null>(null);
   const editInput = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<MedicineSubmissionItem | null>(null);
@@ -170,30 +173,21 @@ export function PreviousDataPage({ submissions, date, onDateChange, onBack, onSa
   const groupCount = populatedActivities.filter(activity => groups.some(group => group.label === activity.kind)).length;
   const busy = savingEdit || deleting || deletingGroup || deletingEntry;
 
-  return <div className="space-y-5">
-    <button type="button" onClick={onBack} className="min-h-[44px] font-bold text-slate-700">← Back to home</button>
-    <div><h1 className="text-3xl font-extrabold">Previous data</h1><p className="text-base text-slate-600">Choose a date. See each set and transfer clearly.</p></div>
-    <label className="block bg-white border border-slate-200 rounded-2xl p-4 font-bold">
-      Choose date
-      <input type="date" value={date} disabled={busy} onChange={event => {
-        if (!event.target.value) return;
-        setEditing(null);
-        setDraft(null);
-        setActionError('');
-        onDateChange(event.target.value);
-      }} className="mt-2 w-full min-h-[52px] rounded-xl border border-slate-300 px-3 text-lg" />
-    </label>
+  return <WizardShell section="medication" backLabel="Back to home" onBack={onBack}
+    onOpenWhatsAppSummary={onShare} entryDate={date} hasDraft={!!editing} busy={busy}
+    onChangeEntryDate={next => { onDateChange(next); window.scrollTo(0, 0); }}>
+    <div className="space-y-5">
+    <h1 className="text-2xl font-extrabold">Previous data</h1>
     {actionError && <div role="alert" className="rounded-xl bg-red-50 border border-red-200 p-3 text-red-800 font-semibold">{actionError}</div>}
     {loadingSummary && <div className="rounded-xl bg-white border border-slate-200 p-4 text-slate-700 font-bold inline-flex items-center gap-2"><Loader2 className="w-5 h-5 animate-spin text-emerald-700" />Loading this date…</div>}
 
-    <section className="bg-white border border-slate-200 rounded-2xl p-4 space-y-4">
-      <div><div className="text-sm font-bold uppercase tracking-wide text-slate-500">Date summary</div><h2 className="text-2xl font-extrabold">{formatDisplayDate(date)}</h2></div>
-      <div className="grid grid-cols-2 gap-3"><SummaryCard label="Opening stock" value={summary?.kpis.totalOpeningStock ?? 0} /><SummaryCard label="Closing stock" value={summary?.kpis.totalClosingStock ?? 0} /><SummaryCard label="From Godown" value={summary?.kpis.totalFromGodown ?? 0} /><SummaryCard label="Used in sets" value={summary?.kpis.totalBatchUsage ?? 0} /></div>
-      <div className="rounded-xl bg-emerald-50 border border-emerald-100 p-3 text-sm text-emerald-950"><b>Quick insight:</b> {day.length} saved {day.length === 1 ? 'entry' : 'entries'} · {groupCount} set{groupCount === 1 ? '' : 's'} used · {stockRows.length} medicines moved.</div>
-    </section>
+    {summary && <DaySummary opening={summary.kpis.totalOpeningStock ?? 0} closing={summary.kpis.totalClosingStock}
+      received={summary.kpis.totalFromGodown} used={summary.kpis.totalBatchUsage} source="From godown">
+      <p className="font-bold text-slate-700">{entryCount(day.length, 'entry')} · {entryCount(groupCount, 'set')} · {entryCount(stockRows.length, 'medicine')}</p>
+    </DaySummary>}
 
     <section className="space-y-5">
-      <div id="day-entries" tabIndex={-1} className="scroll-mt-3 space-y-3">
+      <div id="day-entries" tabIndex={-1} className="scroll-mt-40 space-y-3">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <h2 className="text-xl font-extrabold">Entries for this date</h2>
           <button type="button" onClick={onAddSet} disabled={busy}
@@ -227,12 +221,12 @@ export function PreviousDataPage({ submissions, date, onDateChange, onBack, onSa
         const entries = [...new Map(rows.map(row => [row.submission.id, row.submission])).values()];
         return (
           <section key={kind} id={id} tabIndex={-1} aria-label={title}
-            className="rounded-2xl border-2 bg-white shadow-sm" style={{ borderColor: color }}>
-            <header className="sticky top-0 z-10 -m-0.5 mb-0 flex items-center justify-between gap-2 rounded-t-2xl px-4 py-2 text-white shadow-sm"
+            className="scroll-mt-40 rounded-2xl border-2 bg-white shadow-sm" style={{ borderColor: color }}>
+            <header className="sticky top-[calc(142px+env(safe-area-inset-top))] z-10 -m-0.5 mb-0 flex items-center justify-between gap-2 rounded-t-2xl px-4 py-2 text-white shadow-sm"
               style={{ backgroundColor: color }}>
               <div>
                 <h3 className="text-2xl font-extrabold">{title}</h3>
-                <p className="font-semibold">{formatDisplayDate(date)}</p>
+
               </div>
               <button type="button" onClick={() => jumpTo('day-entries')}
                 className="inline-flex items-center gap-1 min-h-11 rounded-xl border border-white/60 px-3 font-bold cursor-pointer">
@@ -253,7 +247,7 @@ export function PreviousDataPage({ submissions, date, onDateChange, onBack, onSa
                       const { medicineName, uom } = row.item;
                       const context = `${medicineName} · ${title} ${entryLabel}`;
                       return (
-                        <li key={row.index} className="scroll-mt-24 p-3 sm:px-4 space-y-2"
+                        <li key={row.index} className="scroll-mt-52 p-3 sm:px-4 space-y-2"
                           style={isEditing ? { backgroundColor: tint } : undefined}>
                           <div className="flex items-baseline justify-between gap-x-3 flex-wrap text-xl font-extrabold text-slate-950">
                             <span className="min-w-0 [overflow-wrap:anywhere]">{medicineName}</span>
@@ -326,9 +320,7 @@ export function PreviousDataPage({ submissions, date, onDateChange, onBack, onSa
     {pendingDelete && <ConfirmCard title={`Delete ${pendingDelete.name}?`} message={`${activityStyle(pendingDelete.kind).title} · ${formatDisplayDate(date)}`} busy={deleting} onCancel={() => setPendingDelete(null)} onConfirm={() => void deleteItem()} confirmText={deleting ? 'Deleting…' : 'Delete'} />}
     {pendingDeleteGroup && <ConfirmCard title={`Delete ${pendingDeleteGroup.group}?`} message={`Remove all medicines for this set in this entry on ${formatDisplayDate(date)}? Other sets will stay the same.`} busy={deletingGroup} onCancel={() => setPendingDeleteGroup(null)} onConfirm={() => void deleteGroup()} confirmText={deletingGroup ? 'Deleting…' : 'Delete set'} />}
     {pendingDeleteEntry && <ConfirmCard title="Delete complete entry?" message="This removes all medicines in this godown or opening entry. Medicine names will stay safe." busy={deletingEntry} onCancel={() => setPendingDeleteEntry(null)} onConfirm={() => void deleteEntry()} confirmText={deletingEntry ? 'Deleting…' : 'Delete entry'} />}
-  </div>;
+  </div></WizardShell>;
 }
-
-function SummaryCard({ label, value }: { label: string; value: number }) { return <div className="bg-slate-50 border border-slate-200 rounded-xl p-3"><div className="text-sm text-slate-600 font-bold">{label}</div><div className="text-2xl font-extrabold mt-1">{formatQty(value)}</div></div>; }
 
 function ConfirmCard({ title, message, busy, onCancel, onConfirm, confirmText }: { title: string; message: string; busy: boolean; onCancel: () => void; onConfirm: () => void; confirmText: string }) { return <div className="fixed inset-0 z-50 bg-slate-950/40 flex items-center justify-center p-5"><div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl"><div className="flex justify-between gap-3"><h2 className="text-xl font-extrabold">{title}</h2><button type="button" aria-label="Close" onClick={onCancel} disabled={busy}><X /></button></div><p className="mt-3 text-slate-700">{message}</p><div className="mt-5 grid grid-cols-2 gap-3"><button type="button" onClick={onCancel} disabled={busy} className="min-h-[48px] rounded-xl bg-slate-100 font-bold">Cancel</button><button type="button" onClick={onConfirm} disabled={busy} className="min-h-[48px] rounded-xl bg-red-600 text-white font-bold inline-flex items-center justify-center gap-1">{busy && <Loader2 className="w-4 h-4 animate-spin" />}{confirmText}</button></div></div></div>; }

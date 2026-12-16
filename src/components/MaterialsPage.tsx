@@ -1,37 +1,43 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, History, Layers, Loader2, Plus, RefreshCw, Save, Settings, Trash2, Truck } from 'lucide-react';
-import { getISTDateString } from '../lib/sheetSchema';
-import { BackToSections, BatchGroupCard, DateSelector, EntryDateBanner, FlowActionCard } from './SharedFlowUI';
+import { useEffect, useState } from 'react';
+import { ArrowRight, Check, CheckCircle2, Home, Loader2, Plus, Trash2 } from 'lucide-react';
+import { formatQty, getISTDateString, sanitizeDecimalString } from '../lib/sheetSchema';
+import type { BatchGroupLabel } from '../types/inventory';
+import { CatalogManager } from './CatalogManager';
+import { MedicineCombobox } from './MedicineCombobox';
+import { DaySummary, GroupPicker, entryCount } from './SharedFlowUI';
+import { Step1Home } from './Step1Home';
+import { WizardShell } from './WizardShell';
+
 
 type Material = { id: string; name: string; unit: 'kg'; is_active: boolean };
 type Balance = Material & { received: number; used: number; balance: number };
-type Data = { materials: Material[]; balance: Balance[]; loads: Array<{ id: string; load_date: string; lot_number: string | null; vehicle_number?: string | null }>; loadItems: Array<{ load_id: string; material_id: string; weight_kg: number }>; grinding: Array<{ id: string; grinding_date: string; batch_group: string; tons: number }>; grindingItems: Array<{ grinding_entry_id: string; material_id: string; kg_per_ton: number; total_kg: number }> };
-type LoadLine = { materialId: string; weightKg: string };
-type UseLine = { materialId: string; kgPerTon: string };
-type View = 'home' | 'past' | 'manage' | 'load' | 'batchSelect' | 'batchEntry';
-
-const groups = ['B1&B3', 'B2&B5', 'B4&B6', 'B8&B9', 'B7&B10', 'C1&C2', 'G1&G2'];
-const today = () => getISTDateString(0);
+type Data = {
+  materials: Material[];
+  balance: Balance[];
+  loads: Array<{ id: string; load_date: string; lot_number: string; vehicle_number?: string | null }>;
+  loadItems: Array<{ load_id: string; material_id: string; weight_kg: number }>;
+  grinding: Array<{ id: string; grinding_date: string; batch_group: string; tons: number }>;
+  grindingItems: Array<{ grinding_entry_id: string; material_id: string; kg_per_ton: number; total_kg: number }>;
+};
+type View = 'home' | 'past' | 'manage' | 'load' | 'batchSelect' | 'batchEntry' | 'review' | 'saved';
+const emptyLine = () => ({ materialId: '', quantity: '' });
 
 export function MaterialsPage({ onBack }: { onBack: () => void }) {
   const [data, setData] = useState<Data | null>(null);
   const [view, setView] = useState<View>('home');
-  const [date, setDate] = useState(today());
+  const [date, setDate] = useState(() => getISTDateString());
   const [lot, setLot] = useState('');
-  const [vehicleNumber, setVehicleNumber] = useState('');
-  const [loadLines, setLoadLines] = useState<LoadLine[]>([{ materialId: '', weightKg: '' }]);
-  const [group, setGroup] = useState(groups[0]);
+  const [vehicle, setVehicle] = useState('');
+  const [group, setGroup] = useState<BatchGroupLabel | null>(null);
   const [tons, setTons] = useState('');
-  const [useLines, setUseLines] = useState<UseLine[]>([{ materialId: '', kgPerTon: '' }]);
-  const [newMaterial, setNewMaterial] = useState('');
+  const [lines, setLines] = useState([emptyLine()]);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
-  async function refresh(isManual = false) {
-    if (isManual) setRefreshing(true); else setLoading(true);
+  async function refresh(manual = false) {
+    if (manual) setRefreshing(true); else setLoading(true);
     setError('');
     try {
       const response = await fetch('/api/materials', { cache: 'no-store' });
@@ -40,30 +46,62 @@ export function MaterialsPage({ onBack }: { onBack: () => void }) {
       setData(result);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load materials.');
+      if (view === 'manage') setData(null);
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
   }
-
   useEffect(() => { void refresh(); }, []);
 
+  function go(next: View) {
+    if (next === 'home' || next === 'batchSelect') {
+      setLines([emptyLine()]);
+      setGroup(null);
+      setLot('');
+      setVehicle('');
+      setTons('');
+    }
+    setError('');
+    setView(next);
+    window.scrollTo(0, 0);
+  }
+
+  function back() {
+    if (view === 'home') return onBack();
+    if (view === 'review') return go(group ? 'batchEntry' : 'load');
+    go(view === 'batchEntry' ? 'batchSelect' : 'home');
+  }
+
   const materials = data?.materials ?? [];
-  const tonsNumber = Number(tons) || 0;
-  const totalStock = data?.balance.reduce((sum, item) => sum + item.balance, 0) ?? 0;
-  const totalUse = useMemo(() => useLines.reduce((sum, line) => sum + (Number(line.kgPerTon) || 0) * tonsNumber, 0), [useLines, tonsNumber]);
+  const balances = new Map(data?.balance.map(item => [item.id, item]));
+  const stock = data?.balance.reduce((sum, item) => sum + item.balance, 0) ?? 0;
+  const choices = materials.map(m => ({ name: m.name, uom: m.unit, closingStock: balances.get(m.id)?.balance ?? 0 }));
+  const usedNames = new Set(lines.map(line => balances.get(line.materialId)?.name ?? ''));
+  const multiplier = group ? Number(tons) || 0 : 1;
+  const total = lines.reduce((sum, line) => sum + Number(line.quantity || 0) * multiplier, 0);
+  const hasDraft = !!(lot || vehicle || tons || lines.some(line => line.materialId || line.quantity));
+  const ready = (group ? multiplier > 0 : !!(lot.trim() && vehicle.trim())) &&
+    lines.every(line => line.materialId && Number(line.quantity) > 0);
+  const done = data?.grinding.filter(item => item.grinding_date === date).map(item => item.batch_group) ?? [];
+  const isEntry = view === 'batchEntry' || view === 'load';
+  const caption = group ? `${group} · ${tons} tons` : `Lorry · ${vehicle} · Lot ${lot}`;
 
-  function updateLoad(index: number, key: keyof LoadLine, value: string) { setLoadLines(lines => lines.map((line, i) => i === index ? { ...line, [key]: value } : line)); }
-  function updateUse(index: number, key: keyof UseLine, value: string) { setUseLines(lines => lines.map((line, i) => i === index ? { ...line, [key]: value } : line)); }
-
-  async function save(path: string, body: unknown) {
-    setBusy(true); setError(''); setMessage('');
+  async function save() {
+    if (!ready || busy) return;
+    setBusy(true);
+    setError('');
+    const body = group
+      ? { date, batchGroup: group, tons: multiplier, items: lines.map(line => ({ materialId: line.materialId, kgPerTon: Number(line.quantity) })) }
+      : { loadDate: date, lotNumber: lot, vehicleNumber: vehicle, items: lines.map(line => ({ materialId: line.materialId, weightKg: Number(line.quantity) })) };
     try {
-      const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const response = await fetch(group ? '/api/materials/grinding' : '/api/materials/loads', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Could not save.');
-      await refresh();
-      setMessage('Saved.');
+      setData(result);
+      go('saved');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not save.');
     } finally {
@@ -71,43 +109,145 @@ export function MaterialsPage({ onBack }: { onBack: () => void }) {
     }
   }
 
-  async function addMaterial() {
-    if (!newMaterial.trim()) return;
-    await save('/api/materials/catalog', { name: newMaterial });
-    setNewMaterial('');
-  }
-
-  function saveLoad() {
-    const items = loadLines.filter(line => line.materialId && Number(line.weightKg) > 0).map(line => ({ materialId: line.materialId, weightKg: Number(line.weightKg) }));
-    if (!lot.trim() || !vehicleNumber.trim() || !items.length) { setError('Enter lot number, vehicle number, and at least one material.'); return; }
-    void save('/api/materials/loads', { loadDate: date, lotNumber: lot, vehicleNumber, items });
-  }
-
-  function saveUse() {
-    const items = useLines.filter(line => line.materialId && Number(line.kgPerTon) > 0).map(line => ({ materialId: line.materialId, kgPerTon: Number(line.kgPerTon) }));
-    if (tonsNumber <= 0 || !items.length) { setError('Enter tons and at least one material.'); return; }
-    void save('/api/materials/grinding', { date, batchGroup: group, tons: tonsNumber, items });
-  }
-
-  const materialName = (id: string) => materials.find(item => item.id === id)?.name ?? 'Unknown material';
-  const back = () => { setView(view === 'batchEntry' ? 'batchSelect' : 'home'); setError(''); setMessage(''); };
-  const isToday = date === today();
-
-  if (view === 'home') return <div className="space-y-6">
-    <BackToSections onClick={onBack} />
-    <DateSelector date={date} isToday={isToday} onToday={() => setDate(today())} onMissedDay={() => setDate(getISTDateString(-1))} onDateChange={setDate} label="Choose date" />
-    <div className="flex items-center justify-between gap-3 px-1"><div className="text-base text-slate-700">{loading ? 'Loading material stock…' : <>Mill material stock: <span className="font-bold text-slate-950">{totalStock.toFixed(2)} kg</span></>}</div><button type="button" onClick={() => void refresh(true)} disabled={refreshing || loading} className="min-h-[44px] px-3 rounded-xl text-base font-bold text-slate-700 inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"><RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />Refresh</button></div>
-    {error && <div role="alert" className="rounded-xl bg-red-50 border border-red-200 p-3 text-red-800 font-semibold">{error}</div>}
-    <div className="space-y-1"><h1 className="text-3xl font-extrabold tracking-tight text-slate-950">What do you want to do?</h1><p className="text-base text-slate-700">Choose one option.</p></div>
-    <div className="space-y-3.5"><FlowActionCard icon={<Layers className="w-7 h-7 text-[#15803D]" />} title="Batch group" description="Choose a group, then enter materials used." onClick={() => setView('batchSelect')} /><FlowActionCard icon={<Truck className="w-7 h-7 text-slate-800" />} title="Lorry stock" description="Add materials received from a lorry." onClick={() => setView('load')} /><FlowActionCard icon={<History className="w-7 h-7 text-[#15803D]" />} title="Previous data" description="See saved material data for an older date." onClick={() => setView('past')} /><FlowActionCard icon={<Settings className="w-7 h-7 text-slate-800" />} title="Manage materials" description="Add and manage material names." onClick={() => setView('manage')} /></div>
-  </div>;
-
-  return <div className="space-y-5"><button type="button" onClick={back} className="inline-flex items-center gap-2 text-base font-bold text-slate-700 cursor-pointer"><ArrowLeft className="w-5 h-5" /> {view === 'batchEntry' ? 'Back to batch groups' : 'Back to Materials'}</button>{view !== 'manage' && <EntryDateBanner date={date} onChange={setDate} className="-mx-4 sm:-mx-6" />}<div><h1 className="text-3xl font-extrabold text-slate-950">{view === 'past' ? 'Past data' : view === 'manage' ? 'Manage materials' : view === 'load' ? 'Lorry stock' : view === 'batchSelect' ? 'Batch group' : `Enter materials for ${group}`}</h1><p className="text-base text-slate-700 mt-1">{view === 'past' ? 'Choose a date to see what happened.' : view === 'manage' ? 'Add the material names used in the mill.' : view === 'load' ? 'Add materials received by lorry.' : view === 'batchSelect' ? 'Choose the connected houses first.' : 'Enter the material amount for one ton, then the app calculates the full batch.'}</p></div>{error && <div role="alert" className="rounded-xl bg-red-50 border border-red-200 p-3 text-red-800 font-semibold">{error}</div>}{message && <div className="rounded-xl bg-green-50 border border-green-200 p-3 text-green-800 font-semibold">{message}</div>}
-    {view === 'manage' && <section className="bg-white border border-slate-200 rounded-2xl p-4 space-y-4"><h2 className="text-xl font-extrabold">Material names</h2><div className="flex gap-2"><input value={newMaterial} onChange={event => setNewMaterial(event.target.value)} placeholder="Example: Maize" className="input flex-1" /><button onClick={() => void addMaterial()} disabled={busy} className="button-primary">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} {busy ? 'Saving…' : 'Add'}</button></div><div className="divide-y">{materials.map(item => <div key={item.id} className="py-3 flex justify-between font-bold"><span>{item.name}<small className="block text-slate-500 font-normal">Unit: kg</small></span><span>Active</span></div>)}</div></section>}
-    {view === 'past' && <section className="space-y-4"><section className="bg-white border rounded-2xl p-4 space-y-3"><h2 className="text-xl font-extrabold">Stock on {date}</h2>{data?.balance.map(item => <div key={item.id} className="flex justify-between border-b py-3"><span className="font-bold">{item.name}<small className="block text-slate-500 font-normal">Received {item.received} kg · Used {item.used} kg</small></span><strong>{item.balance} kg</strong></div>)}</section><section className="bg-white border rounded-2xl p-4 space-y-3"><h2 className="text-xl font-extrabold">Lorry loads on this date</h2>{(data?.loads.filter(load => load.load_date === date) ?? []).map(load => <div key={load.id} className="border-b py-3"><b>Lot: {load.lot_number || 'No lot number'}</b><div className="text-slate-600">Vehicle: {load.vehicle_number || 'Not entered'}</div>{data?.loadItems.filter(item => item.load_id === load.id).map(item => <div key={item.material_id}>{materialName(item.material_id)} — {item.weight_kg} kg</div>)}</div>)}{!(data?.loads.some(load => load.load_date === date)) && <p className="text-slate-600">No lorry load on this date.</p>}</section><section className="bg-white border rounded-2xl p-4 space-y-3"><h2 className="text-xl font-extrabold">Batch use on this date</h2>{(data?.grinding.filter(entry => entry.grinding_date === date) ?? []).map(entry => <div key={entry.id} className="border-b py-3"><b>{entry.batch_group} · {entry.tons} tons</b>{data?.grindingItems.filter(item => item.grinding_entry_id === entry.id).map(item => <div key={item.material_id}>{materialName(item.material_id)} — {item.total_kg} kg</div>)}</div>)}{!(data?.grinding.some(entry => entry.grinding_date === date)) && <p className="text-slate-600">No batch use on this date.</p>}</section></section>}
-    {view === 'load' && <section className="bg-white border border-slate-200 rounded-2xl p-4 space-y-4"><label>Lot number<input value={lot} onChange={event => setLot(event.target.value)} placeholder="Example: Lot 12" className="input" /></label><label>Vehicle number<input value={vehicleNumber} onChange={event => setVehicleNumber(event.target.value)} placeholder="Example: TN 38 AB 1234" className="input" /></label>{loadLines.map((line, index) => <div className="grid grid-cols-[1fr_7rem_auto] gap-2 items-end" key={index}><label>Material<select value={line.materialId} onChange={event => updateLoad(index, 'materialId', event.target.value)} className="input"><option value="">Choose</option>{materials.map(material => <option key={material.id} value={material.id}>{material.name}</option>)}</select></label><label>Weight kg<input type="number" min="0" value={line.weightKg} onChange={event => updateLoad(index, 'weightKg', event.target.value)} className="input" /></label><button onClick={() => setLoadLines(lines => lines.filter((_, itemIndex) => itemIndex !== index))} className="p-3 text-red-700 cursor-pointer" aria-label="Remove"><Trash2 className="w-5 h-5" /></button></div>)}<button onClick={() => setLoadLines(lines => [...lines, { materialId: '', weightKg: '' }])} className="button-secondary"><Plus className="w-4 h-4" /> Add another material</button><button onClick={saveLoad} disabled={busy} className="button-primary w-full">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />} {busy ? 'Saving…' : 'Save lorry stock'}</button></section>}
-    {view === 'batchSelect' && <section className="grid grid-cols-2 gap-3">{groups.map((item, index) => <div key={item} className={index === groups.length - 1 && groups.length % 2 === 1 ? "col-span-2" : ""}><BatchGroupCard label={item} isSelected={group === item} onClick={() => { setGroup(item); setView("batchEntry"); }} /></div>)}</section>}
-    {view === 'batchEntry' && <section className="bg-white border border-slate-200 rounded-2xl p-4 space-y-5"><div className="rounded-xl bg-emerald-50 border border-emerald-100 p-3"><div className="text-sm text-emerald-800 font-bold">Selected batch group</div><div className="text-2xl font-extrabold text-slate-950">{group}</div></div><label>Total tons made<input type="number" min="0" value={tons} onChange={event => setTons(event.target.value)} placeholder="Example: 10" className="input" /><span className="block mt-1 text-sm text-slate-600">Example: if you made 10 tons, the app multiplies each kg-per-ton value by 10.</span></label><div className="border-t border-slate-200 pt-4 space-y-4"><div><h2 className="text-xl font-extrabold">Materials used</h2><p className="text-sm text-slate-600 mt-1">Enter the kg used for one ton of feed.</p></div>{useLines.map((line, index) => <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 grid grid-cols-[1fr_7rem_auto] gap-2 items-end" key={index}><label>Material<select value={line.materialId} onChange={event => updateUse(index, 'materialId', event.target.value)} className="input"><option value="">Choose</option>{materials.map(material => <option key={material.id} value={material.id}>{material.name}</option>)}</select></label><label>Kg per ton<input type="number" min="0" step="0.01" value={line.kgPerTon} onChange={event => updateUse(index, 'kgPerTon', event.target.value)} className="input" /></label><button type="button" onClick={() => setUseLines(lines => lines.filter((_, itemIndex) => itemIndex !== index))} className="p-3 text-red-700 cursor-pointer" aria-label="Remove material"><Trash2 className="w-5 h-5" /></button><div className="col-span-3 text-sm text-slate-600">Total for this batch: <strong>{((Number(line.kgPerTon) || 0) * tonsNumber).toFixed(2)} kg</strong></div></div>)}<button type="button" onClick={() => setUseLines(lines => [...lines, { materialId: '', kgPerTon: '' }])} className="button-secondary"><Plus className="w-4 h-4" /> Add another material</button></div><div className="rounded-xl bg-emerald-50 border border-emerald-100 p-3 font-bold">Total materials used: {totalUse.toFixed(2)} kg</div><button type="button" onClick={saveUse} disabled={busy} className="button-primary w-full">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />} {busy ? 'Saving…' : 'Save batch entry'}</button></section>}
-  </div>;
+  return <WizardShell section="materials" onBack={back} busy={busy}
+    backLabel={view === 'home' ? 'Back to sections' : view === 'batchEntry' ? 'Back to batch groups' : view === 'review' ? 'Back' : 'Back to home'}
+    entryDate={view === 'manage' ? undefined : date}
+    onChangeEntryDate={view === 'saved' ? undefined : next => {
+      if (hasDraft) go('home');
+      setDate(next);
+      window.scrollTo(0, 0);
+    }} hasDraft={hasDraft}>
+    <div className="space-y-5">
+      {error && <div role="alert" className="rounded-xl bg-red-50 border border-red-200 p-3 text-red-800 font-semibold">
+        {error}
+        {!data && <button type="button" className="button-secondary ml-2" onClick={() => void refresh()}>Try again</button>}
+      </div>}
+      {view === 'home' && <Step1Home section="materials" stock={data ? formatQty(stock) + ' kg' : '—'}
+        loading={loading} refreshing={refreshing} onRefresh={() => void refresh(true)}
+        onBatch={() => go('batchSelect')} onStock={() => go('load')} onPast={() => go('past')} onManage={() => go('manage')} />}
+      {view !== 'home' && (loading || refreshing) && <p role="status" className="flex gap-2 font-bold"><Loader2 className="animate-spin" />Loading materials…</p>}
+      {view === 'manage' && <>
+        <div>
+          <h1 className="text-2xl font-extrabold">Manage materials</h1>
+          <p className="mt-1 text-slate-700">Add, edit, or remove materials for future entries.</p>
+        </div>
+        {data && !refreshing && <CatalogManager kind="material" items={materials.map(item => ({ ...item, uom: item.unit }))} onRefresh={refresh} />}
+      </>}
+      {view === 'past' && data && <MaterialHistory data={data} date={date} onAdd={() => go('batchSelect')} />}
+      {view === 'batchSelect' && <GroupPicker selected={group ? [group] : []} completed={done}
+        onToggle={next => setGroup(next)} onNext={() => go('batchEntry')} />}
+      {isEntry && data && <>
+        <div>
+          <h1 className="text-2xl font-extrabold">{group ? 'Materials for ' + group : 'Lorry stock'}</h1>
+          <p className="text-slate-700">{group ? 'Enter the kg used for one ton.' : 'Add materials received by lorry.'}</p>
+        </div>
+        <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4">
+          {group ? <label className="block font-bold">Total tons made
+            <input inputMode="decimal" value={tons} onChange={e => setTons(sanitizeDecimalString(e.target.value))} placeholder="0" className="input" />
+          </label> : <>
+            <label className="block font-bold">Lot number<input value={lot} onChange={e => setLot(e.target.value)} className="input" /></label>
+            <label className="block font-bold">Vehicle number<input value={vehicle} onChange={e => setVehicle(e.target.value)} className="input" /></label>
+          </>}
+        </section>
+        {lines.map((line, index) => {
+          const update = (patch: Partial<typeof line>) => setLines(prev => prev.map((row, i) => i === index ? { ...row, ...patch } : row));
+          const item = balances.get(line.materialId);
+          return <section key={index} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-slate-700">Material {String(index + 1).padStart(2, '0')}</span>
+              {lines.length > 1 && <button type="button" aria-label="Remove material" onClick={() => setLines(prev => prev.filter((_, i) => i !== index))}
+                className="grid size-12 place-items-center rounded-xl bg-red-50 text-red-800"><Trash2 className="size-5" /></button>}
+            </div>
+            <MedicineCombobox kind="material" id={'material-' + index} value={item?.name ?? ''} stocks={choices}
+              usedMedicineNames={usedNames} onChange={name => update({ materialId: materials.find(m => m.name === name)?.id ?? '' })} />
+            {item && <>
+              <div className="flex flex-wrap justify-between gap-2">In the mill now <strong>{formatQty(item.balance)} kg</strong></div>
+              <label className="block font-bold">{group ? 'Kg per ton' : 'Weight (kg)'}
+                <input inputMode="decimal" placeholder="0.00" value={line.quantity} onChange={e => update({ quantity: sanitizeDecimalString(e.target.value) })} className="input" />
+              </label>
+              {group && <p className="rounded-xl bg-[var(--tint)] p-3 font-bold text-[var(--accent)]">
+                {formatQty(Number(line.quantity || 0))} kg × {multiplier} = {formatQty(Number(line.quantity || 0) * multiplier)} kg
+              </p>}
+            </>}
+          </section>;
+        })}
+        <button type="button" className="button-secondary w-full" onClick={() => setLines(prev => [...prev, emptyLine()])}><Plus />Add another material</button>
+        <p className="text-xl font-extrabold">Total · {formatQty(total)} kg</p>
+        <button type="button" className="button-primary w-full" disabled={!ready} onClick={() => go('review')}>Check entry <ArrowRight /></button>
+      </>}
+      {(view === 'review' || view === 'saved') && <>
+        <div>
+          <h1 className="flex items-center gap-2 text-2xl font-extrabold">{view === 'saved' ? <><CheckCircle2 className="text-emerald-700" />Saved</> : 'Check entry'}</h1>
+          <p className="mt-1 text-lg font-bold [overflow-wrap:anywhere]">{caption}</p>
+        </div>
+        <ul className="divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white">
+          {lines.map((line, i) => <li key={i} className="flex flex-wrap justify-between gap-2 p-4 text-lg">
+            <strong>{balances.get(line.materialId)?.name}</strong>
+            <span>{group ? '−' : '+'}{formatQty(Number(line.quantity) * multiplier)} kg</span>
+          </li>)}
+          <li className="p-4 text-xl font-bold">Total · {formatQty(total)} kg</li>
+        </ul>
+        {view === 'review' ? <button type="button" className="button-primary w-full" disabled={busy} onClick={() => void save()}>
+          {busy ? <><Loader2 className="animate-spin" />Saving…</> : <><Check />Save entry</>}
+        </button> : <button type="button" className="button-secondary w-full" onClick={() => go('home')}><Home />Back to home</button>}
+      </>}
+    </div>
+  </WizardShell>;
 }
 
+function MaterialHistory({ data, date, onAdd }: { data: Data; date: string; onAdd: () => void }) {
+  const loads = new Map(data.loads.map(row => [row.id, row.load_date]));
+  const batches = new Map(data.grinding.map(row => [row.id, row.grinding_date]));
+  const stock = new Map(data.balance.map(row => [row.id, { name: row.name, opening: 0, received: 0, used: 0 }]));
+  for (const line of data.loadItems) {
+    const day = loads.get(line.load_id), row = stock.get(line.material_id);
+    if (!day || !row) continue;
+    if (day < date) row.opening += Number(line.weight_kg);
+    if (day === date) row.received += Number(line.weight_kg);
+  }
+  for (const line of data.grindingItems) {
+    const day = batches.get(line.grinding_entry_id), row = stock.get(line.material_id);
+    if (!day || !row) continue;
+    if (day < date) row.opening -= Number(line.total_kg);
+    if (day === date) row.used += Number(line.total_kg);
+  }
+  const rows = Array.from(stock.values());
+  const sum = (key: 'opening' | 'received' | 'used') => rows.reduce((a, row) => a + row[key], 0);
+  const opening = sum('opening'), received = sum('received'), used = sum('used');
+  const activities = [
+    ...data.grinding.filter(row => row.grinding_date === date).map(batch => ({
+      id: batch.id, title: 'Set ' + batch.batch_group, detail: batch.tons + ' tons', color: '#174ba3',
+      items: data.grindingItems.filter(line => line.grinding_entry_id === batch.id).map(line => ({ id: line.material_id, kg: line.total_kg })),
+    })),
+    ...data.loads.filter(row => row.load_date === date).map(load => ({
+      id: load.id, title: load.vehicle_number ? 'Lorry · ' + load.vehicle_number : 'Lorry', detail: 'Lot ' + load.lot_number, color: '#06634e',
+      items: data.loadItems.filter(line => line.load_id === load.id).map(line => ({ id: line.material_id, kg: line.weight_kg })),
+    })),
+  ];
+  return <>
+    <h1 className="text-2xl font-extrabold">Previous data</h1>
+    <DaySummary opening={opening} closing={opening + received - used} received={received} used={used} source="From lorry" unit=" kg">
+      <p className="font-bold text-slate-700">{entryCount(activities.length, 'entry')} · {entryCount(rows.filter(row => row.received || row.used).length, 'material')}</p>
+    </DaySummary>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="text-xl font-extrabold">Entries for this date</h2>
+      <button type="button" onClick={onAdd} className="button-primary"><Plus className="size-5" />Add set</button>
+    </div>
+    {!activities.length && <p>No entries were saved for this date.</p>}
+    {activities.map(activity => <section key={activity.id} className="rounded-2xl border-2 bg-white" style={{ borderColor: activity.color }}>
+      <h3 className="sticky top-[calc(142px+env(safe-area-inset-top))] flex flex-wrap items-center justify-between gap-2 rounded-t-xl px-4 py-2 text-xl font-extrabold text-white" style={{ backgroundColor: activity.color }}>
+        {activity.title}<span className="text-base">{activity.detail}</span>
+      </h3>
+      {activity.items.map((item, i) => <div key={i} className="flex flex-wrap justify-between gap-2 border-b border-slate-200 p-3 text-xl font-extrabold">
+        <strong>{stock.get(item.id)?.name}</strong><span>{formatQty(Number(item.kg))} kg</span>
+      </div>)}
+    </section>)}
+    <section className="rounded-2xl border border-slate-200 bg-white p-4">
+      <h2 className="text-xl font-extrabold">Stock left</h2>
+      {rows.map(row => <div key={row.name} className="mt-3 border-t border-slate-200 pt-3">
+        <div className="flex flex-wrap justify-between gap-2 text-lg"><strong>{row.name}</strong><strong>{formatQty(row.opening + row.received - row.used)} kg</strong></div>
+        <p className="text-slate-700">Start {formatQty(row.opening)} · In {formatQty(row.received)} · Used {formatQty(row.used)} kg</p>
+      </div>)}
+    </section>
+  </>;
+}

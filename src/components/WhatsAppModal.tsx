@@ -10,7 +10,7 @@ import {
   Share2,
   X,
 } from 'lucide-react';
-import { formatDisplayDate } from '../lib/sheetSchema';
+import { DateControl } from './SharedFlowUI';
 import {
   renderWhatsAppSummaryImage,
   type SummaryImageResult,
@@ -60,7 +60,8 @@ export function WhatsAppModal({
   const viewKpis = selectedSummary?.kpis ?? kpis;
   const viewStocks = selectedSummary?.stocks ?? stocks;
   const viewText = selectedSummary?.whatsappSummaryText ?? liveSummaryText;
-  const viewDate = selectedSummary?.kpis.reportDate ?? selectedDate;
+  const viewDate = selectedDate;
+  const waiting = mode === 'live_summary' && (!selectedSummary || selectedSummary.kpis.reportDate !== selectedDate);
 
   useEffect(() => {
     if (open) {
@@ -73,6 +74,11 @@ export function WhatsAppModal({
     if (!open || mode === 'post_submit') return;
     let cancelled = false;
     setLoadingDate(true);
+    setSelectedSummary(null);
+    setRenderError(null);
+    setShareStatus(null);
+    setCopiedText(false);
+    setShowTextPreview(false);
     onLoadSummary(selectedDate)
       .then((summary) => { if (!cancelled) setSelectedSummary(summary); })
       .catch((err) => { if (!cancelled) setRenderError(err instanceof Error ? err.message : 'Could not load this date.'); })
@@ -88,6 +94,11 @@ export function WhatsAppModal({
       return;
     }
 
+    setImageResult(null);
+    if (waiting) {
+      setRendering(false);
+      return;
+    }
     let cancelled = false;
     setRendering(true);
     setRenderError(null);
@@ -119,7 +130,7 @@ export function WhatsAppModal({
     return () => {
       cancelled = true;
     };
-  }, [open, mode, submission, viewKpis, viewStocks, viewDate]);
+  }, [open, mode, submission, viewKpis, viewStocks, viewDate, waiting]);
 
   useEffect(() => {
     if (!open) return;
@@ -263,33 +274,9 @@ export function WhatsAppModal({
                 className="text-base sm:text-lg font-bold text-slate-950"
               >
                 {mode === 'post_submit'
-                  ? 'Entry Saved — WhatsApp Daily Report'
-                  : 'WhatsApp Summary — Share Report as Image'}
+                  ? 'Saved medicine entry'
+                  : 'Medicine report'}
               </h2>
-              <p className="text-xs text-slate-600 mt-0.5">
-                Report Date:{' '}
-                <span className="font-mono font-semibold text-slate-900">
-                  {effectiveDate}
-                </span>{' '}
-                ({formatDisplayDate(effectiveDate)})
-                {mode === 'post_submit' && submission
-                  ? ` · ${submission.items.length} ${
-                      submission.items.length === 1 ? 'medicine' : 'medicines'
-                    }`
-                  : ''}
-              </p>
-              {mode === 'live_summary' && (
-                <label className="mt-3 flex items-center gap-2 text-sm font-bold text-slate-700">
-                  Choose report date
-                  <input
-                    type="date"
-                    value={selectedDate}
-                    onChange={(event) => setSelectedDate(event.target.value)}
-                    className="min-h-[40px] rounded-lg border border-slate-300 px-2 text-sm font-bold text-slate-900"
-                  />
-                  {loadingDate && <Loader2 className="w-4 h-4 animate-spin text-[#15803D]" aria-label="Loading report" />}
-                </label>
-              )}
             </div>
           </div>
 
@@ -303,27 +290,30 @@ export function WhatsAppModal({
           </button>
         </div>
 
+        <DateControl date={effectiveDate} label="Change report date"
+          onChange={mode === 'live_summary' ? setSelectedDate : undefined} />
+
         {/* Top Primary Image Share & Download Bar */}
         <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-white space-y-2.5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
               type="button"
-              disabled={!imageResult || rendering}
+              disabled={waiting || !imageResult || rendering}
               onClick={() => void handleShareReportImage()}
               className="w-full min-h-[50px] px-4 rounded-xl bg-[#15803D] hover:bg-[#166534] active:scale-[0.99] disabled:bg-slate-200 disabled:text-slate-500 text-white text-sm sm:text-base font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer disabled:cursor-not-allowed"
             >
               <Share2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Share Report Image (WhatsApp)</span>
+              <span>Share image</span>
             </button>
 
             <button
               type="button"
-              disabled={!imageResult || rendering}
+              disabled={waiting || !imageResult || rendering}
               onClick={handleDownloadPng}
               className="w-full min-h-[50px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 active:scale-[0.99] disabled:opacity-50 text-slate-900 text-sm sm:text-base font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer disabled:cursor-not-allowed"
             >
               <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Download Image (PNG)</span>
+              <span>Download image</span>
             </button>
           </div>
 
@@ -336,11 +326,11 @@ export function WhatsAppModal({
 
         {/* Scrollable Content: High-Res PNG Preview + Secondary Text Option */}
         <div className="p-4 sm:p-5 pb-safe overflow-y-auto space-y-5 bg-slate-50/70">
-          {rendering ? (
+          {loadingDate || rendering ? (
             <div className="py-16 flex flex-col items-center justify-center gap-2.5 text-slate-600">
               <Loader2 className="w-6 h-6 animate-spin text-[#15803D]" />
               <span className="text-xs font-semibold">
-                Generating high-resolution report card PNG...
+                Getting your report…
               </span>
             </div>
           ) : renderError ? (
@@ -364,11 +354,11 @@ export function WhatsAppModal({
           ) : null}
 
           {/* Secondary Option: Formatted WhatsApp Text Copy / Share */}
-          <section className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+          {!waiting && <section className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
-                  Formatted WhatsApp Text (Secondary)
+                  WhatsApp message
                 </h3>
                 <p className="text-xs text-slate-500">
                   Copy or open directly as a text message if preferred.
@@ -430,7 +420,7 @@ export function WhatsAppModal({
                 </pre>
               )}
             </div>
-          </section>
+          </section>}
         </div>
       </div>
     </div>
