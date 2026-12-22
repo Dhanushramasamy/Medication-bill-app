@@ -57,7 +57,7 @@ test('B1&B3 only: restore usage and keep the later B2&B5 entry untouched', async
   const rows = [
     structuredClone(other),
     { id, entry_date: day, completed_sets: ['B1&B3'], items: [item(1.25, 0)] },
-    { id: 'before', entry_date: '2026-12-20', items: [item(0, 0)] },
+    { id: 'before', entry_date: '2026-12-20', entry_type: 'Opening Stock', items: [{ ...item(0, 0), openingOverride: 10 }] },
   ];
   const writes = storage(t, rows);
   const result = await request(groupRoute, path);

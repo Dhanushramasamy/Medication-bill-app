@@ -347,58 +347,114 @@ export async function deleteMedicine(id: string): Promise<MedicineCatalogRecord[
   return fetchMedicineCatalog();
 }
 
-function buildSupabaseSummary(records: SubmissionRecord[], selectedDate?: string): StockSummaryResponse {
-  const byName = new Map<string, MedicineStockItem>();
-  const names = new Map<string, string>();
-  for (const { items } of records) {
-    for (const item of items) if (item.medicineId) names.set(item.medicineName.toLowerCase(), item.medicineId);
-  }
-  const completedSetsByDate: Record<string, BatchGroupLabel[]> = {};
-  for (const record of [...records].reverse()) {
-    if (record.completedSets?.length) completedSetsByDate[record.entryDate] = Array.from(new Set([...(completedSetsByDate[record.entryDate] ?? []), ...record.completedSets]));
-    for (const item of record.items) {
-      const key = item.medicineId ?? names.get(item.medicineName.toLowerCase()) ?? item.medicineName.toLowerCase();
-      const previous = byName.get(key) ?? { name: item.medicineName, uom: item.uom, openingStock: 0, fromGodown: 0, batches: createEmptyBatchUsage(), batchUsage: 0, closingStock: 0 };
-      const sameDate = previous.lastUpdated === record.entryDate;
-      byName.set(key, { ...previous, id: item.medicineId ?? previous.id, name: item.medicineName, uom: item.uom, openingStock: sameDate ? previous.openingStock : item.effectiveOpening, fromGodown: roundQty((sameDate ? previous.fromGodown : 0) + item.fromGodown), batches: sameDate ? addBatchUsage(previous.batches ?? createEmptyBatchUsage(), item.batches) : item.batches, batchUsage: roundQty((sameDate ? previous.batchUsage : 0) + item.totalBatchUsage), closingStock: item.closingStock, lastUpdated: record.entryDate });
-    }
-  }
-  const stocks = Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));
-  const total = (field: 'openingStock' | 'fromGodown' | 'batchUsage' | 'closingStock') => roundQty(stocks.reduce((sum, item) => sum + item[field], 0));
-  const summary: StockSummaryResponse = { source: 'supabase', kpis: { reportDate: selectedDate ?? records[0]?.entryDate ?? getISTDateString(0), totalOpeningStock: total('openingStock'), totalFromGodown: total('fromGodown'), totalBatchUsage: total('batchUsage'), totalClosingStock: total('closingStock'), activeMedicineCount: stocks.filter((item) => item.closingStock > 0).length }, stocks, recentSubmissions: selectedDate ? records : records.slice(0, 50), completedSetsByDate, whatsappSummaryText: '' };
-  summary.whatsappSummaryText = formatLiveStockWhatsApp(summary);
-  return summary;
+interface InventoryRow {
+  id: string;
+  entry_date: string;
+  entry_type: EntryType;
+  created_at: string;
+  completed_sets?: BatchGroupLabel[];
+  transfer_direction?: 'in' | 'out';
+  items: MedicineSubmissionItem[];
 }
 
-async function fetchSupabaseSummary(reportDateFilter?: string): Promise<StockSummaryResponse> {
+async function fetchSupabaseSummary(selectedDate?: string): Promise<StockSummaryResponse> {
   const { url, key } = getSupabaseConfig();
-  const res = await fetch(`${url}/rest/v1/inventory_entries?select=*&order=created_at.desc`, { headers: supabaseHeaders(key) });
-  if (!res.ok) throw new Error(`Supabase read failed with HTTP ${res.status}`);
-  const rows = (await res.json()) as Array<{ id: string; entry_date: string; entry_type: EntryType; created_at: string; completed_sets: BatchGroupLabel[]; transfer_direction?: 'in' | 'out'; items: MedicineSubmissionItem[] }>;
-  const records: SubmissionRecord[] = rows.map((row) => ({ id: row.id, timestampIST: row.created_at, entryType: row.entry_type, entryDate: row.entry_date, rowsAppended: 1, completedSets: row.completed_sets ?? [], transferDirection: row.transfer_direction, items: (row.items ?? []).map((item) => ({ ...item, uom: item.uom ?? getMedicineUom(item.medicineName) })), totalFromGodown: roundQty((row.items ?? []).reduce((sum, item) => sum + item.fromGodown, 0)), totalBatchUsage: roundQty((row.items ?? []).reduce((sum, item) => sum + item.totalBatchUsage, 0)), whatsappText: '' }));
-  // A later entry can still contain the balance from before a set was
-  // deleted. Rebuild the requested day's running amounts from its movements.
-  // Keep earlier saved balances as the baseline, including manual adjustments.
-  const reportDate = reportDateFilter ?? records.reduce((latest, record) =>
-    record.entryDate > latest ? record.entryDate : latest, '');
-  const opening = new Map<string, number>();
-  const chronological = [...records].reverse().sort((a, b) => a.entryDate.localeCompare(b.entryDate));
-  for (const record of chronological) {
-    if (record.entryDate > reportDate) break;
-    for (const item of record.items) {
-      const key = item.medicineId || item.medicineName.toLowerCase();
-      if (record.entryDate === reportDate) {
-        item.expectedOpening = opening.get(key) ?? item.expectedOpening ?? item.effectiveOpening;
-        item.effectiveOpening = item.openingOverride ?? item.expectedOpening;
-        item.totalBatchUsage = sumBatches(item.batches);
-        item.closingStock = roundQty(item.effectiveOpening + item.fromGodown - item.totalBatchUsage);
-      }
-      opening.set(key, item.closingStock);
+  // Read all movements up to the requested day, including late submissions.
+  // Page by a stable order so the database row limit cannot cut off opening stock.
+  const query = new URLSearchParams({ select: '*', order: 'entry_date.desc,created_at.desc,id.desc' });
+  if (selectedDate) query.set('entry_date', 'lte.' + selectedDate);
+  const rows: InventoryRow[] = [];
+  const pageSize = 500;
+  while (true) {
+    const res = await fetch(`${url}/rest/v1/inventory_entries?${query}&limit=${pageSize}&offset=${rows.length}`, {
+      headers: supabaseHeaders(key),
+    });
+    if (!res.ok) throw new Error(`Supabase read failed with HTTP ${res.status}`);
+    const page = await res.json() as InventoryRow[];
+    rows.push(...page);
+    if (page.length < pageSize) break;
+  }
+  return buildSupabaseSummary(rows, selectedDate);
+}
+
+function buildSupabaseSummary(rows: InventoryRow[], selectedDate?: string): StockSummaryResponse {
+  // A saved closing amount is a snapshot. Recompute it from the original movements
+  // so backdated receipts, edits and removals flow through every subsequent day.
+  const chronological = rows.reverse().filter(row => !selectedDate || row.entry_date <= selectedDate);
+  chronological.sort((a, b) => a.entry_date.localeCompare(b.entry_date)
+    || Number(b.entry_type === 'Opening Stock') - Number(a.entry_type === 'Opening Stock'));
+  const reportDate = selectedDate ?? chronological.at(-1)?.entry_date ?? getISTDateString(0);
+  const idsByName = new Map<string, string>();
+  for (const row of chronological) {
+    for (const item of row.items ?? []) {
+      if (item.medicineId) idsByName.set(item.medicineName.toLowerCase(), item.medicineId);
     }
   }
-  for (const record of records) record.whatsappText = formatSubmissionWhatsApp(record);
-  const visible = reportDateFilter ? records.filter(record => record.entryDate === reportDateFilter) : chronological.reverse();
-  return buildSupabaseSummary(visible, reportDateFilter);
+
+  const balances = new Map<string, MedicineStockItem>();
+  const completedSetsByDate: Record<string, BatchGroupLabel[]> = {};
+  const recentSubmissions: SubmissionRecord[] = [];
+  for (const [index, row] of chronological.entries()) {
+    const today = row.entry_date === reportDate;
+    if ((!selectedDate || today) && row.completed_sets?.length) {
+      const done = completedSetsByDate[row.entry_date] ?? [];
+      completedSetsByDate[row.entry_date] = [...new Set([...done, ...row.completed_sets])];
+    }
+    const items = (row.items ?? []).map(saved => {
+      const name = saved.medicineName.toLowerCase();
+      const id = saved.medicineId ?? idsByName.get(name);
+      const key = id ?? name;
+      const previous = balances.get(key);
+      const batches = normalizeBatches(saved.batches);
+      const totalBatchUsage = sumBatches(batches);
+      const expectedOpening = previous?.closingStock ?? 0;
+      const effectiveOpening = saved.openingOverride ?? expectedOpening;
+      const fromGodown = saved.fromGodown ?? 0;
+      const closingStock = roundQty(effectiveOpening + fromGodown - totalBatchUsage);
+      const uom = saved.uom ?? getMedicineUom(saved.medicineName);
+
+      // Earlier days contribute only their remaining stock. No old transfers or
+      // set usage should appear as new activity on the selected date.
+      const started = previous?.lastUpdated === reportDate;
+      const dailyBatches = today
+        ? addBatchUsage(previous?.batches ?? createEmptyBatchUsage(), batches)
+        : createEmptyBatchUsage();
+      balances.set(key, {
+        id, name: saved.medicineName, uom, lastUpdated: row.entry_date,
+        openingStock: today ? (started ? previous.openingStock : effectiveOpening) : closingStock,
+        fromGodown: today ? roundQty((previous?.fromGodown ?? 0) + fromGodown) : 0,
+        batches: dailyBatches, batchUsage: sumBatches(dailyBatches), closingStock,
+      });
+      return { ...saved, uom, batches, expectedOpening, effectiveOpening, fromGodown, totalBatchUsage, closingStock };
+    });
+
+    if (selectedDate ? !today : index < chronological.length - 50) continue;
+    const record: SubmissionRecord = {
+      id: row.id, timestampIST: row.created_at, entryType: row.entry_type,
+      entryDate: row.entry_date, completedSets: row.completed_sets ?? [],
+      transferDirection: row.transfer_direction, rowsAppended: 1, items,
+      totalFromGodown: roundQty(items.reduce((sum, i) => sum + i.fromGodown, 0)),
+      totalBatchUsage: roundQty(items.reduce((sum, i) => sum + i.totalBatchUsage, 0)),
+      whatsappText: '',
+    };
+    record.whatsappText = formatSubmissionWhatsApp(record);
+    recentSubmissions.push(record);
+  }
+
+  const stocks = [...balances.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const total = (field: 'openingStock' | 'fromGodown' | 'batchUsage' | 'closingStock') =>
+    roundQty(stocks.reduce((sum, item) => sum + item[field], 0));
+  const summary: StockSummaryResponse = {
+    source: 'supabase', stocks, recentSubmissions: recentSubmissions.reverse(), completedSetsByDate,
+    kpis: {
+      reportDate, totalOpeningStock: total('openingStock'), totalFromGodown: total('fromGodown'),
+      totalBatchUsage: total('batchUsage'), totalClosingStock: total('closingStock'),
+      activeMedicineCount: stocks.filter(item => item.closingStock > 0).length,
+    },
+    whatsappSummaryText: '',
+  };
+  summary.whatsappSummaryText = formatLiveStockWhatsApp(summary);
+  return summary;
 }
 
 export async function fetchStockSummaryForDate(reportDate: string): Promise<StockSummaryResponse> {
@@ -719,7 +775,7 @@ export async function submitInventoryEntries(
   const supabase = getSupabaseConfig();
   const connected = !!(supabase.url && supabase.key);
   const [currentSummary, catalog] = await Promise.all([
-    connected && payload.editId ? fetchSupabaseSummary(payload.entryDate) : fetchStockSummary(),
+    connected ? fetchSupabaseSummary(payload.entryDate) : fetchStockSummary(),
     connected ? fetchMedicineCatalog() : [],
   ]);
   const original = payload.editId ? currentSummary.recentSubmissions.find(s => s.id === payload.editId) : undefined;

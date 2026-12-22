@@ -165,3 +165,61 @@ for (const local of [true, false]) {
     assert.ok(!(await api('medicines')).medicines.some(m => m.id === medicine.id));
   });
 }
+
+test('a late receipt affects each later balance but only the receipt day shows a transfer', async t => {
+  const { api, db } = await start(t, false);
+  const submit = (date, values, options) => api('submit', 'POST', {
+    entryDate: '2026-12-' + date, entryType: 'Missed / Past Date Entry',
+    items: [{ medicineName: 'DCP', ...values }], ...options,
+  });
+  const report = date => api('summary?date=2026-12-' + date);
+  const dcp = result => result.stocks.find(s => s.name === 'DCP');
+  await submit(11, { openingOverride: 2560 }, { entryType: 'Opening Stock' });
+  await submit(12, { batches: { b2b5: 262 } });
+  await submit(13, { batches: { g1g2: 96, b4b6: 64 } });
+  for (const [date, quantity] of [[14,216], [15,120], [16,186], [17,198], [18,226], [19,230], [20,166], [21,276]]) {
+    await submit(date, { batches: { b1b3: quantity } });
+  }
+  // Some older snapshots still include usage that was removed.
+  db.inventory_entries[0].items[0].closingStock = 440;
+  const receipt = await submit(13, { fromGodown: 6040 }, { transferDirection: 'in' });
+  assert.equal(receipt.submission.items[0].expectedOpening, 2138);
+  assert.equal(receipt.submission.items[0].closingStock, 8178);
+  assert.equal(dcp(receipt.updatedStock).closingStock, 6560);
+  assert.equal(dcp(await report(12)).closingStock, 2298);
+  assert.equal(dcp(await report(13)).fromGodown, 6040);
+  assert.equal(dcp(await report(14)).openingStock, 8178);
+  assert.equal(dcp(await report(21)).closingStock, 6560);
+  const quiet = await report(22);
+  assert.equal(dcp(quiet).openingStock, 6560);
+  assert.equal(dcp(quiet).closingStock, 6560);
+  assert.equal(quiet.kpis.totalFromGodown, 0);
+  assert.equal(quiet.kpis.totalBatchUsage, 0);
+  assert.equal(quiet.recentSubmissions.length, 0);
+  assert.match(quiet.whatsappSummaryText, /DCP: \*6560 kg\*/);
+  await submit(13, { fromGodown: 6000 }, { transferDirection: 'in', editId: receipt.submission.id });
+  assert.equal(dcp(await report(22)).closingStock, 6520);
+  await api('entries/' + receipt.submission.id, 'DELETE');
+  assert.equal(dcp(await report(22)).closingStock, 520);
+});
+
+test('carried stock, returns and a new opening count stay separate from daily activity', async t => {
+  const { api } = await start(t, true);
+  const save = (date, items, extra = {}) => api('submit', 'POST', {
+    entryDate: date, entryType: "Today's Entry", items, ...extra,
+  });
+  await save('2026-12-11', [{ medicineName: 'Livin H', openingOverride: 19 }, { medicineName: 'DCP', openingOverride: 100 }], { entryType: 'Opening Stock' });
+  await save('2026-12-14', [{ medicineName: 'Livin H', batches: { c1c2: 8 } }]);
+  const used = await api('summary?date=2026-12-14');
+  assert.equal(used.stocks.find(m => m.name === 'DCP').closingStock, 100);
+  assert.equal(used.recentSubmissions.length, 1);
+  await save('2026-12-16', [{ medicineName: 'DCP', fromGodown: -5 }], { transferDirection: 'out' });
+  const returned = await api('summary?date=2026-12-16');
+  assert.equal(returned.kpis.totalFromGodown, -5);
+  assert.equal(returned.stocks.find(m => m.name === 'DCP').closingStock, 95);
+  await save('2026-12-17', [{ medicineName: 'DCP', openingOverride: 0 }], { entryType: 'Opening Stock' });
+  const next = await api('summary?date=2026-12-18');
+  assert.equal(next.stocks.find(m => m.name === 'DCP').closingStock, 0);
+  assert.equal(next.stocks.find(m => m.name === 'Livin H').closingStock, 11);
+  assert.equal(next.kpis.totalFromGodown, 0);
+});

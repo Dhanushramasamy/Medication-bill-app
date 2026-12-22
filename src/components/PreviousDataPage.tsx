@@ -92,7 +92,7 @@ export function PreviousDataPage({ submissions, date, onDateChange, onShare, onB
     const records = summary?.kpis.reportDate === date ? summary.recentSubmissions : submissions;
     return records.filter(entry => entry.entryDate === date);
   }, [submissions, summary, date]);
-  const stockRows = useMemo(() => summary?.stocks.filter(item => item.openingStock !== 0 || item.fromGodown !== 0 || item.batchUsage !== 0 || item.closingStock !== 0) ?? [], [summary]);
+  const stockRows = useMemo(() => summary?.stocks.filter(item => item.lastUpdated === date) ?? [], [summary, date]);
 
   function activityRows(kind: ActivityKind): ActivityRow[] {
     return day.flatMap(submission => submission.items.flatMap((item, index) => {
