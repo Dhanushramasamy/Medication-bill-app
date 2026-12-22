@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, RefreshCw, LockKeyhole } from 'lucide-react';
-import { getMedicineUom, MASTER_MEDICINES } from './data/medicines';
+import { apiResponse } from './lib/apiResponse';
+import type { CatalogItem } from './components/CatalogManager';
 import {
   BATCH_FIELDS,
   createEmptyBatchUsage,
@@ -73,28 +74,13 @@ function createEmptyGodownLine(): GodownTransferLine {
   return { id: nextId('gline'), medicineName: '', quantity: '' };
 }
 
-const FALLBACK_STOCKS: MedicineStockItem[] = MASTER_MEDICINES.map((m) => ({
-  name: m.name,
-  uom: m.uom,
-  openingStock: 0,
-  fromGodown: 0,
-  batchUsage: 0,
-  closingStock: 0,
-}));
-
 export default function App() {
   const [stockData, setStockData] = useState<StockSummaryResponse | null>(null);
-  const [databaseMedicines, setDatabaseMedicines] = useState<Array<{ name: string; uom: 'kg' | 'lit' }>>([]);
+  const [databaseMedicines, setDatabaseMedicines] = useState<CatalogItem[]>([]);
   const [loadingStock, setLoadingStock] = useState(true);
   const [refreshingStock, setRefreshingStock] = useState(false);
   const [dataRevision, setDataRevision] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [customMedicineNames, setCustomMedicineNames] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem('nsr-custom-medicines') ?? '[]'); } catch { return []; }
-  });
-  const [customMedicineUnits, setCustomMedicineUnits] = useState<Record<string, 'kg' | 'lit'>>(() => { try { return JSON.parse(localStorage.getItem('nsr-custom-medicine-units') ?? '{}'); } catch { return {}; } });
-  const [deletedMedicineNames, setDeletedMedicineNames] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('nsr-deleted-medicines') ?? '[]'); } catch { return []; } });
-
   // Wizard Navigation State
   const [flow, setFlow] = useState<WizardFlowId | null>(null);
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
@@ -155,13 +141,13 @@ export default function App() {
 
     try {
       const res = await fetch('/api/stock', { cache: 'no-store' });
-      const data = (await res.json()) as StockSummaryResponse & {
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error(data.error || `Request failed (${res.status})`);
-      }
+      const data: StockSummaryResponse = await apiResponse(res, 'Could not load stock. Try again.');
       setStockData(data);
+      if (data.source === 'supabase') {
+        const response = await fetch('/api/medicines', { cache: 'no-store' });
+        const catalog = await apiResponse(response, 'Could not load medicines. Try again.');
+        setDatabaseMedicines(catalog.medicines);
+      }
       setDataRevision((value) => value + 1);
     } catch (err) {
       setLoadError(
@@ -179,34 +165,17 @@ export default function App() {
     void loadStock(false);
   }, [loadStock]);
 
-  const loadMedicines = useCallback(async () => {
-    const response = await fetch('/api/medicines', { cache: 'no-store' });
-      if (!response.ok) throw new Error('Unable to load medicine list.');
-      const data = await response.json() as { medicines: Array<{ name: string; uom: 'kg' | 'lit' }> };
-      setDatabaseMedicines(data.medicines);
-  }, []);
-
-  const refreshAllData = useCallback(async () => {
-    await Promise.all([loadStock(true), loadMedicines()]);
-  }, [loadMedicines, loadStock]);
-
-  useEffect(() => {
-    void loadMedicines().catch(() => { /* The local list remains available until the database table is created. */ });
-  }, [loadMedicines]);
-
   const stocks = useMemo(() => {
-    const base = (stockData?.stocks ?? FALLBACK_STOCKS).filter((item) => !deletedMedicineNames.some((name) => name.toLowerCase() === item.name.toLowerCase())).map((item) => ({ ...item, uom: customMedicineUnits[item.name] ?? item.uom }));
-    const known = new Set(base.map((item) => item.name.toLowerCase()));
-    const catalogItems = databaseMedicines
-      .filter((medicine) => !deletedMedicineNames.some((deleted) => deleted.toLowerCase() === medicine.name.toLowerCase()))
-      .filter((medicine) => !known.has(medicine.name.toLowerCase()))
-      .map((medicine) => ({ name: medicine.name, uom: medicine.uom, openingStock: 0, fromGodown: 0, batchUsage: 0, closingStock: 0 }));
-    const customItems = customMedicineNames
-      .filter((name) => !deletedMedicineNames.some((deleted) => deleted.toLowerCase() === name.toLowerCase()))
-      .filter((name) => !known.has(name.toLowerCase()) && !catalogItems.some((item) => item.name.toLowerCase() === name.toLowerCase()))
-      .map((name) => ({ name, uom: customMedicineUnits[name] ?? getMedicineUom(name), openingStock: 0, fromGodown: 0, batchUsage: 0, closingStock: 0 }));
-    return [...base, ...catalogItems, ...customItems];
-  }, [stockData, databaseMedicines, customMedicineNames, customMedicineUnits, deletedMedicineNames]);
+    const balances = stockData?.stocks ?? [];
+    if (stockData?.source !== 'supabase') return balances;
+    // Only active medicines can be picked. Archived medicines stay in saved reports.
+    return databaseMedicines.map(medicine => {
+      const stock = balances.find(item => item.id && medicine.id
+        ? item.id === medicine.id
+        : item.name.toLowerCase() === medicine.name.toLowerCase());
+      return { openingStock: 0, fromGodown: 0, batchUsage: 0, closingStock: 0, ...stock, ...medicine };
+    });
+  }, [stockData, databaseMedicines]);
 
   const stockByName = useMemo(() => {
     const map = new Map<string, MedicineStockItem>();
@@ -259,54 +228,28 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  async function handleDeleteEntry(submission: SubmissionRecord) {
-    if (!window.confirm('Delete this complete entry?')) return;
-    const res = await fetch(`/api/entries/${submission.id}`, { method: 'DELETE' });
-    const data = await res.json() as { ok?: boolean; error?: string; updatedStock?: StockSummaryResponse };
-    if (!res.ok || !data.ok || !data.updatedStock) { const message = data.error || 'Could not delete entry.'; setSubmitError(message); throw new Error(message); }
-    try {
-      await refreshAllData();
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Entry deleted, but the screen could not refresh.');
-      throw err;
-    }
+  async function deleteFromHistory(submission: SubmissionRecord, suffix = '') {
+    const res = await fetch(`/api/entries/${encodeURIComponent(submission.id)}${suffix}`, { method: 'DELETE' });
+    const result = await apiResponse(res, 'Could not confirm the deletion. Refresh this day and check the entry.');
+    if (!result.updatedStock) throw new Error('Refresh this day to check the entry.');
+    setStockData(result.updatedStock);
+    setDataRevision(value => value + 1);
   }
 
-  async function handleDeleteItem(submission: SubmissionRecord, itemIndex: number) {
-    if (!window.confirm('Delete this medicine?')) return;
-    const res = await fetch(`/api/entries/${submission.id}/items/${itemIndex}`, { method: 'DELETE' });
-    const data = await res.json() as { ok?: boolean; error?: string; updatedStock?: StockSummaryResponse };
-    if (!res.ok || !data.ok || !data.updatedStock) { const message = data.error || 'Could not delete medicine.'; setSubmitError(message); throw new Error(message); }
-    try {
-      await refreshAllData();
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Medicine deleted, but the screen could not refresh.');
-      throw err;
-    }
+  function handleDeleteEntry(submission: SubmissionRecord) {
+    return deleteFromHistory(submission);
   }
 
-  async function handleDeleteGroup(submission: SubmissionRecord, group: BatchGroupLabel) {
-    const res = await fetch(`/api/entries/${submission.id}/groups/${encodeURIComponent(group)}`, { method: 'DELETE' });
-    const data = await res.json() as { ok?: boolean; error?: string; updatedStock?: StockSummaryResponse };
-    if (!res.ok || !data.ok || !data.updatedStock) { const message = data.error || 'Could not delete this batch group.'; setSubmitError(message); throw new Error(message); }
-    try {
-      await refreshAllData();
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Batch group deleted, but the screen could not refresh.');
-      throw err;
-    }
+  function handleDeleteItem(submission: SubmissionRecord, itemIndex: number) {
+    return deleteFromHistory(submission, `/items/${itemIndex}`);
   }
 
-  async function handleDeleteGroupItem(submission: SubmissionRecord, group: BatchGroupLabel, itemIndex: number) {
-    const res = await fetch(`/api/entries/${submission.id}/groups/${encodeURIComponent(group)}/items/${itemIndex}`, { method: 'DELETE' });
-    const data = await res.json() as { ok?: boolean; error?: string; updatedStock?: StockSummaryResponse };
-    if (!res.ok || !data.ok || !data.updatedStock) { const message = data.error || 'Could not delete this set medicine.'; setSubmitError(message); throw new Error(message); }
-    try {
-      await refreshAllData();
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Medicine deleted, but the screen could not refresh.');
-      throw err;
-    }
+  function handleDeleteGroup(submission: SubmissionRecord, group: BatchGroupLabel) {
+    return deleteFromHistory(submission, `/groups/${encodeURIComponent(group)}`);
+  }
+
+  function handleDeleteGroupItem(submission: SubmissionRecord, group: BatchGroupLabel, itemIndex: number) {
+    return deleteFromHistory(submission, `/groups/${encodeURIComponent(group)}/items/${itemIndex}`);
   }
 
   function handleMoveSubmission(submission: SubmissionRecord, date: string) {
@@ -317,14 +260,9 @@ export default function App() {
   async function handleSavePreviousEdit(submission: SubmissionRecord, items: SubmissionRecord['items']) {
     setSubmitError(null);
     const res = await fetch('/api/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entryType: submission.entryType, entryDate: submission.entryDate, completedSets: submission.completedSets, transferDirection: submission.transferDirection, editId: submission.id, items: items.map((item) => ({ medicineName: item.medicineName, openingOverride: item.openingOverride, batches: item.batches, fromGodown: item.fromGodown })) }) });
-    const data = await res.json() as SubmitResponse & { error?: string };
-    if (!res.ok || !data.ok) { const message = data.error || 'Could not save changes.'; setSubmitError(message); throw new Error(message); }
-    try {
-      await refreshAllData();
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Changes saved, but the screen could not refresh.');
-      throw err;
-    }
+    const data: SubmitResponse = await apiResponse(res, 'Could not confirm the change. Refresh this day and check the entry.');
+    setStockData(data.updatedStock);
+    setDataRevision(value => value + 1);
   }
 
   function handleToggleGroup(group: BatchGroupLabel) {
@@ -380,12 +318,9 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json()) as SubmitResponse & { error?: string };
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || `Submit failed (${res.status})`);
-      }
-
-      await refreshAllData();
+      const data: SubmitResponse = await apiResponse(res, 'Could not confirm the save. Check Previous data before trying again.');
+      setStockData(data.updatedStock);
+      setDataRevision(value => value + 1);
       setLastSubmission(data.submission);
       setStep(5);
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -491,9 +426,7 @@ export default function App() {
 
   const loadSummaryForDate = useCallback(async (date: string): Promise<StockSummaryResponse> => {
     const response = await fetch(`/api/summary?date=${encodeURIComponent(date)}`, { cache: 'no-store' });
-    const data = await response.json() as StockSummaryResponse & { error?: string };
-    if (!response.ok) throw new Error(data.error || 'Could not load report for this date.');
-    return data;
+    return apiResponse(response, 'Could not load the report for this date.');
   }, []);
 
   if (!accessGranted) {
@@ -567,7 +500,7 @@ export default function App() {
           </div>
         )}
 
-        {flow === 'manageMedicines' && <MedicineManagementPage medicines={databaseMedicines} onRefresh={refreshAllData} />}
+        {flow === 'manageMedicines' && <MedicineManagementPage medicines={databaseMedicines} onRefresh={() => loadStock(true)} />}
         {home && <Step1Home
           section="medication"
           stock={stockData ? formatQty(stockData.kpis.totalClosingStock) : '—'}
@@ -763,7 +696,7 @@ export default function App() {
         mode={modalMode}
         submission={modalSubmission}
         kpis={stockData?.kpis ?? null}
-        stocks={stocks}
+        stocks={stockData?.stocks ?? stocks}
         liveSummaryText={stockData?.whatsappSummaryText ?? ''}
         reportDate={entryDate}
         onLoadSummary={loadSummaryForDate}

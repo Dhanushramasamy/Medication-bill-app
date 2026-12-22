@@ -1,3 +1,4 @@
+import { apiResponse } from '../lib/apiResponse';
 import { useRef, useState, type FormEvent } from 'react';
 import { Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { Uom } from '../types/inventory';
@@ -51,8 +52,7 @@ export function CatalogManager({ kind, items, onRefresh }: Props) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'Could not save the change.');
+      await apiResponse(response, 'Could not save the change.');
       await onRefresh();
       setMessage(removing ? `${item?.name} removed from new entries.` : `${name.trim()} saved.`);
       dialog.current?.close();

@@ -1,3 +1,4 @@
+import { apiResponse } from '../lib/apiResponse';
 import { useEffect, useState } from 'react';
 import { ArrowRight, Check, CheckCircle2, Home, Loader2, Plus, Trash2 } from 'lucide-react';
 import { formatQty, getISTDateString, sanitizeDecimalString } from '../lib/sheetSchema';
@@ -41,8 +42,7 @@ export function MaterialsPage({ onBack }: { onBack: () => void }) {
     setError('');
     try {
       const response = await fetch('/api/materials', { cache: 'no-store' });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'Could not load materials.');
+      const result = await apiResponse(response, 'Could not load materials.');
       setData(result);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load materials.');
@@ -98,8 +98,7 @@ export function MaterialsPage({ onBack }: { onBack: () => void }) {
       const response = await fetch(group ? '/api/materials/grinding' : '/api/materials/loads', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'Could not save.');
+      const result = await apiResponse(response, 'Could not save.');
       setData(result);
       go('saved');
     } catch (e) {

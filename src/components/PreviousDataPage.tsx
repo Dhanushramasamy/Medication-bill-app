@@ -1,3 +1,4 @@
+import { apiResponse } from '../lib/apiResponse';
 import { WizardShell } from './WizardShell';
 import { DaySummary, entryCount } from './SharedFlowUI';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -48,6 +49,7 @@ interface EditingRow { submission: SubmissionRecord; item: MedicineSubmissionIte
 
 export function PreviousDataPage({ submissions, date, onDateChange, onShare, onBack, onSaveEdit, onDeleteItem, onDeleteGroup, onDeleteGroupItem, onDeleteEntry, onAddSet, refreshKey }: Props) {
   const [editing, setEditing] = useState<EditingRow | null>(null);
+  const errorBox = useRef<HTMLDivElement>(null);
   const editInput = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<MedicineSubmissionItem | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{ submission: SubmissionRecord; index: number; name: string; kind: ActivityKind } | null>(null);
@@ -57,9 +59,11 @@ export function PreviousDataPage({ submissions, date, onDateChange, onShare, onB
   const [loadingSummary, setLoadingSummary] = useState(true);
   const [savingEdit, setSavingEdit] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [deletingGroup, setDeletingGroup] = useState(false);
-  const [deletingEntry, setDeletingEntry] = useState(false);
   const [actionError, setActionError] = useState('');
+
+  useLayoutEffect(() => {
+    if (actionError) errorBox.current?.scrollIntoView({ block: 'center' });
+  }, [actionError]);
 
   useLayoutEffect(() => {
     // Automatic centering can bring the previous set back above the active one.
@@ -75,8 +79,7 @@ export function PreviousDataPage({ submissions, date, onDateChange, onShare, onB
     setSummary(null);
     void fetch(`/api/summary?date=${encodeURIComponent(date)}`, { cache: 'no-store' })
       .then(async response => {
-        const data = await response.json() as StockSummaryResponse & { error?: string };
-        if (!response.ok) throw new Error(data.error || 'Could not load this date.');
+        const data = await apiResponse(response, 'Could not load this date.');
         if (active) setSummary(data);
       })
       .catch(error => { if (active) setActionError(error instanceof Error ? error.message : 'Could not load this date.'); })
@@ -138,31 +141,30 @@ export function PreviousDataPage({ submissions, date, onDateChange, onShare, onB
     finally { setSavingEdit(false); }
   }
 
-  async function deleteItem() {
-    if (!pendingDelete) return;
-    setDeleting(true); setActionError('');
+  async function runDelete(action: () => Promise<void>) {
+    setDeleting(true);
+    setActionError('');
     try {
-      if (groups.some(group => group.label === pendingDelete.kind)) await onDeleteGroupItem(pendingDelete.submission, pendingDelete.kind as BatchGroupLabel, pendingDelete.index);
-      else await onDeleteItem(pendingDelete.submission, pendingDelete.index);
+      await action();
+      setEditing(null);
+      setDraft(null);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not delete this entry.');
+    } finally {
       setPendingDelete(null);
-    } catch (error) { setActionError(error instanceof Error ? error.message : 'Could not delete this medicine.'); }
-    finally { setDeleting(false); }
+      setPendingDeleteGroup(null);
+      setPendingDeleteEntry(null);
+      setDeleting(false);
+    }
   }
 
-  async function deleteGroup() {
-    if (!pendingDeleteGroup) return;
-    setDeletingGroup(true); setActionError('');
-    try { await onDeleteGroup(pendingDeleteGroup.submission, pendingDeleteGroup.group); setPendingDeleteGroup(null); }
-    catch (error) { setActionError(error instanceof Error ? error.message : 'Could not delete this set.'); }
-    finally { setDeletingGroup(false); }
-  }
-
-  async function deleteEntry() {
-    if (!pendingDeleteEntry) return;
-    setDeletingEntry(true); setActionError('');
-    try { await onDeleteEntry(pendingDeleteEntry); setPendingDeleteEntry(null); }
-    catch (error) { setActionError(error instanceof Error ? error.message : 'Could not delete this entry.'); }
-    finally { setDeletingEntry(false); }
+  function deleteItem() {
+    if (!pendingDelete) return;
+    const { submission, kind, index } = pendingDelete;
+    const group = groups.find(field => field.label === kind);
+    return runDelete(() => group
+      ? onDeleteGroupItem(submission, group.label, index)
+      : onDeleteItem(submission, index));
   }
 
   const populatedActivities = activityOrder.map(kind => ({
@@ -171,14 +173,14 @@ export function PreviousDataPage({ submissions, date, onDateChange, onShare, onB
     rows: activityRows(kind),
   })).filter(activity => activity.rows.length > 0);
   const groupCount = populatedActivities.filter(activity => groups.some(group => group.label === activity.kind)).length;
-  const busy = savingEdit || deleting || deletingGroup || deletingEntry;
+  const busy = savingEdit || deleting || loadingSummary;
 
   return <WizardShell section="medication" backLabel="Back to home" onBack={onBack}
     onOpenWhatsAppSummary={onShare} entryDate={date} hasDraft={!!editing} busy={busy}
     onChangeEntryDate={next => { onDateChange(next); window.scrollTo(0, 0); }}>
     <div className="space-y-5">
     <h1 className="text-2xl font-extrabold">Previous data</h1>
-    {actionError && <div role="alert" className="rounded-xl bg-red-50 border border-red-200 p-3 text-red-800 font-semibold">{actionError}</div>}
+    {actionError && <div ref={errorBox} role="alert" className="rounded-xl bg-red-50 border border-red-200 p-3 text-red-800 font-semibold">{actionError}</div>}
     {loadingSummary && <div className="rounded-xl bg-white border border-slate-200 p-4 text-slate-700 font-bold inline-flex items-center gap-2"><Loader2 className="w-5 h-5 animate-spin text-emerald-700" />Loading this date…</div>}
 
     {summary && <DaySummary opening={summary.kpis.totalOpeningStock ?? 0} closing={summary.kpis.totalClosingStock}
@@ -318,8 +320,8 @@ export function PreviousDataPage({ submissions, date, onDateChange, onShare, onB
     </section>
 
     {pendingDelete && <ConfirmCard title={`Delete ${pendingDelete.name}?`} message={`${activityStyle(pendingDelete.kind).title} · ${formatDisplayDate(date)}`} busy={deleting} onCancel={() => setPendingDelete(null)} onConfirm={() => void deleteItem()} confirmText={deleting ? 'Deleting…' : 'Delete'} />}
-    {pendingDeleteGroup && <ConfirmCard title={`Delete ${pendingDeleteGroup.group}?`} message={`Remove all medicines for this set in this entry on ${formatDisplayDate(date)}? Other sets will stay the same.`} busy={deletingGroup} onCancel={() => setPendingDeleteGroup(null)} onConfirm={() => void deleteGroup()} confirmText={deletingGroup ? 'Deleting…' : 'Delete set'} />}
-    {pendingDeleteEntry && <ConfirmCard title="Delete complete entry?" message="This removes all medicines in this godown or opening entry. Medicine names will stay safe." busy={deletingEntry} onCancel={() => setPendingDeleteEntry(null)} onConfirm={() => void deleteEntry()} confirmText={deletingEntry ? 'Deleting…' : 'Delete entry'} />}
+    {pendingDeleteGroup && <ConfirmCard title={`Delete ${pendingDeleteGroup.group}?`} message={`Remove all medicines for this set in this entry on ${formatDisplayDate(date)}? Other sets will stay the same.`} busy={deleting} onCancel={() => setPendingDeleteGroup(null)} onConfirm={() => void runDelete(() => onDeleteGroup(pendingDeleteGroup.submission, pendingDeleteGroup.group))} confirmText={deleting ? 'Deleting…' : 'Delete set'} />}
+    {pendingDeleteEntry && <ConfirmCard title="Delete complete entry?" message="This removes all medicines in this godown or opening entry. Medicine names will stay safe." busy={deleting} onCancel={() => setPendingDeleteEntry(null)} onConfirm={() => void runDelete(() => onDeleteEntry(pendingDeleteEntry))} confirmText={deleting ? 'Deleting…' : 'Delete entry'} />}
   </div></WizardShell>;
 }
 

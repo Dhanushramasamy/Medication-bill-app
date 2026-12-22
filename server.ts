@@ -11,23 +11,17 @@ import {
   fetchStockSummary,
   deleteInventoryEntry,
   deleteInventoryItem,
-  deleteInventoryGroup,
-  deleteInventoryGroupItem,
   submitInventoryEntries,
-  fetchMedicineCatalog,
-  saveMedicine,
-  deleteMedicine,
   fetchStockSummaryForDate,
 } from './src/server/stockService.ts';
-import { addGrinding, addLoad, saveMaterial, removeMaterial, fetchMaterials } from './src/server/materialService.ts';
+import { groupDeleteHandler } from './src/server/groupDeleteHandler.ts';
+import catalogRoutes from './src/server/catalogRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-async function startServer() {
+export function createApp() {
   const app = express();
-  const httpServer = http.createServer(app);
-  const PORT = Number(process.env.PORT ?? 3000);
 
   app.use(express.json({ limit: '1mb' }));
 
@@ -42,10 +36,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/medicines', async (_req, res) => {
-    try { res.json({ medicines: await fetchMedicineCatalog() }); }
-    catch (err) { res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to load medicines.' }); }
-  });
+  app.use(catalogRoutes);
 
   app.get('/api/summary', async (req, res) => {
     try { res.json(await fetchStockSummaryForDate(String(req.query.date ?? ''))); }
@@ -61,29 +52,6 @@ async function startServer() {
       if (!response.ok) throw new Error(`Medication export read failed with HTTP ${response.status}.`);
       res.json({ entries: await response.json() });
     } catch (err) { res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to export medication entries.' }); }
-  });
-
-  app.get('/api/materials', async (_req, res) => { try { res.json(await fetchMaterials()); } catch (err) { res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to load materials.' }); } });
-  app.post('/api/materials/catalog', async (req, res) => { try { res.json({ material: await saveMaterial(req.body?.name) }); } catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to add material.' }); } });
-  app.patch('/api/materials/catalog/:id', async (req, res) => {
-    try { res.json({ material: await saveMaterial(req.body?.name, req.params.id) }); }
-    catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Could not save material.' }); }
-  });
-  app.delete('/api/materials/catalog/:id', async (req, res) => {
-    try { res.json({ material: await removeMaterial(req.params.id) }); }
-    catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Could not remove material.' }); }
-  });
-  app.post('/api/materials/loads', async (req, res) => { try { res.json(await addLoad(req.body)); } catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to save load.' }); } });
-  app.post('/api/materials/grinding', async (req, res) => { try { res.json(await addGrinding(req.body)); } catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to save grinding entry.' }); } });
-
-  app.post('/api/medicines', async (req, res) => {
-    try { res.json({ medicines: await saveMedicine(String(req.body?.oldName ?? ''), String(req.body?.name ?? ''), req.body?.uom === 'lit' ? 'lit' : 'kg') }); }
-    catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to save medicine.' }); }
-  });
-
-  app.delete('/api/medicines/:id', async (req, res) => {
-    try { res.json({ medicines: await deleteMedicine(decodeURIComponent(req.params.id)) }); }
-    catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete medicine.' }); }
   });
 
   app.post('/api/submit', async (req, res) => {
@@ -123,28 +91,18 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/entries/:id/groups/:group', async (req, res) => {
-    try {
-      const group = decodeURIComponent(req.params.group);
-      const updatedStock = await deleteInventoryGroup(req.params.id, group as Parameters<typeof deleteInventoryGroup>[1]);
-      res.json({ ok: true, updatedStock });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to delete batch group entry.';
-      res.status(message.includes('Invalid') ? 400 : 502).json({ ok: false, error: message });
-    }
-  });
+  app.delete('/api/entries/:id/groups/:group', groupDeleteHandler('group'));
+  app.delete('/api/entries/:id/groups/:group/items/:itemIndex', groupDeleteHandler('item'));
 
-  app.delete('/api/entries/:id/groups/:group/items/:itemIndex', async (req, res) => {
-    try {
-      const group = decodeURIComponent(req.params.group);
-      const updatedStock = await deleteInventoryGroupItem(req.params.id, group as Parameters<typeof deleteInventoryGroupItem>[1], Number(req.params.itemIndex));
-      res.json({ ok: true, updatedStock });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to delete batch group medicine.';
-      res.status(message.includes('Invalid') ? 400 : 502).json({ ok: false, error: message });
-    }
-  });
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found.' }));
 
+  return app;
+}
+
+async function startServer() {
+  const app = createApp();
+  const httpServer = http.createServer(app);
+  const PORT = Number(process.env.PORT ?? 3000);
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -168,4 +126,4 @@ async function startServer() {
   });
 }
 
-startServer();
+if (process.argv[1] === __filename) void startServer();

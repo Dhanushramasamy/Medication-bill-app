@@ -6,6 +6,7 @@ import {
 } from '../data/medicines.ts';
 import {
   VALID_BATCH_GROUPS,
+  BATCH_FIELDS,
   buildSheetRows,
   createEmptyBatchUsage,
   formatLiveStockWhatsApp,
@@ -305,10 +306,9 @@ export async function fetchMedicineCatalog(): Promise<MedicineCatalogRecord[]> {
   const res = await fetch(`${url}/rest/v1/medicines?select=id,name,uom,is_active&order=name.asc`, { headers: supabaseHeaders(key) });
   if (!res.ok) throw new Error(`Medicine read failed with HTTP ${res.status}`);
   const rows = (await res.json()) as MedicineCatalogRecord[];
-  const known = new Set(rows.map((row) => row.name.toLowerCase()));
-  const missing = MASTER_MEDICINES.filter((medicine) => !known.has(medicine.name.toLowerCase()));
-  if (missing.length) {
-    const seed = await fetch(`${url}/rest/v1/medicines`, { method: 'POST', headers: { ...supabaseHeaders(key, true), Prefer: 'resolution=ignore-duplicates,return=minimal' }, body: JSON.stringify(missing.map((medicine) => ({ name: medicine.name, uom: medicine.uom, is_active: true }))) });
+  // Seed only an empty catalog. A renamed default must not reappear on refresh.
+  if (!rows.length) {
+    const seed = await fetch(`${url}/rest/v1/medicines`, { method: 'POST', headers: { ...supabaseHeaders(key, true), Prefer: 'resolution=ignore-duplicates,return=minimal' }, body: JSON.stringify(MASTER_MEDICINES.map((medicine) => ({ name: medicine.name, uom: medicine.uom, is_active: true }))) });
     if (!seed.ok) throw new Error(`Medicine catalog seed failed with HTTP ${seed.status}`);
     const refreshed = await fetch(`${url}/rest/v1/medicines?select=id,name,uom,is_active&order=name.asc`, { headers: supabaseHeaders(key) });
     if (!refreshed.ok) throw new Error(`Medicine catalog refresh failed with HTTP ${refreshed.status}`);
@@ -321,13 +321,20 @@ export async function saveMedicine(oldName: string, name: string, uom: 'kg' | 'l
   const { url, key } = getSupabaseConfig();
   if (!url || !key) throw new Error('Medicine management needs the database connection.');
   if (!name.trim()) throw new Error('Medicine name is required.');
-  const body = JSON.stringify({ name: name.trim(), uom, is_active: true });
-  const upsert = await fetch(`${url}/rest/v1/medicines?on_conflict=name`, { method: 'POST', headers: { ...supabaseHeaders(key, true), Prefer: 'resolution=merge-duplicates,return=minimal' }, body });
-  if (!upsert.ok) throw new Error(`Medicine save failed with HTTP ${upsert.status}`);
-  if (oldName.trim().toLowerCase() !== name.trim().toLowerCase()) {
-    const deactivate = await fetch(`${url}/rest/v1/medicines?name=eq.${encodeURIComponent(oldName)}`, { method: 'PATCH', headers: supabaseHeaders(key, true), body: JSON.stringify({ is_active: false }) });
-    if (!deactivate.ok) throw new Error(`Old medicine update failed with HTTP ${deactivate.status}`);
+  const catalog = await fetchMedicineCatalog();
+  const previous = oldName.trim() ? catalog.find(m => m.name === oldName.trim()) : undefined;
+  if (oldName.trim() && !previous?.id) throw new Error('Medicine changed. Please refresh the list.');
+  if (catalog.some(m => m.id !== previous?.id && m.name.toLowerCase() === name.trim().toLowerCase())) {
+    throw new Error('This medicine is already in the list.');
   }
+  // A rename must retain the ID used in stock entries. Re-adding an archived name restores it.
+  const endpoint = previous ? 'id=eq.' + encodeURIComponent(previous.id!) + '&is_active=eq.true' : 'on_conflict=name';
+  const result = await fetch(`${url}/rest/v1/medicines?${endpoint}`, {
+    method: previous ? 'PATCH' : 'POST',
+    headers: { ...supabaseHeaders(key, true), Prefer: previous ? 'return=representation' : 'resolution=merge-duplicates,return=representation' },
+    body: JSON.stringify({ name: name.trim(), uom, is_active: true }),
+  });
+  if (!result.ok || !(await result.json()).length) throw new Error('Could not save this medicine. Check its name and try again.');
   return fetchMedicineCatalog();
 }
 
@@ -342,19 +349,23 @@ export async function deleteMedicine(id: string): Promise<MedicineCatalogRecord[
 
 function buildSupabaseSummary(records: SubmissionRecord[], selectedDate?: string): StockSummaryResponse {
   const byName = new Map<string, MedicineStockItem>();
-  for (const med of MASTER_MEDICINES) byName.set(med.name.toLowerCase(), { name: med.name, uom: med.uom, openingStock: 0, fromGodown: 0, batches: createEmptyBatchUsage(), batchUsage: 0, closingStock: 0 });
+  const names = new Map<string, string>();
+  for (const { items } of records) {
+    for (const item of items) if (item.medicineId) names.set(item.medicineName.toLowerCase(), item.medicineId);
+  }
   const completedSetsByDate: Record<string, BatchGroupLabel[]> = {};
   for (const record of [...records].reverse()) {
     if (record.completedSets?.length) completedSetsByDate[record.entryDate] = Array.from(new Set([...(completedSetsByDate[record.entryDate] ?? []), ...record.completedSets]));
     for (const item of record.items) {
-      const previous = byName.get(item.medicineName.toLowerCase()) ?? { name: item.medicineName, uom: item.uom, openingStock: 0, fromGodown: 0, batches: createEmptyBatchUsage(), batchUsage: 0, closingStock: 0 };
+      const key = item.medicineId ?? names.get(item.medicineName.toLowerCase()) ?? item.medicineName.toLowerCase();
+      const previous = byName.get(key) ?? { name: item.medicineName, uom: item.uom, openingStock: 0, fromGodown: 0, batches: createEmptyBatchUsage(), batchUsage: 0, closingStock: 0 };
       const sameDate = previous.lastUpdated === record.entryDate;
-      byName.set(item.medicineName.toLowerCase(), { ...previous, name: item.medicineName, uom: item.uom, openingStock: sameDate ? previous.openingStock : item.effectiveOpening, fromGodown: roundQty((sameDate ? previous.fromGodown : 0) + item.fromGodown), batches: sameDate ? addBatchUsage(previous.batches ?? createEmptyBatchUsage(), item.batches) : item.batches, batchUsage: roundQty((sameDate ? previous.batchUsage : 0) + item.totalBatchUsage), closingStock: item.closingStock, lastUpdated: record.entryDate });
+      byName.set(key, { ...previous, id: item.medicineId ?? previous.id, name: item.medicineName, uom: item.uom, openingStock: sameDate ? previous.openingStock : item.effectiveOpening, fromGodown: roundQty((sameDate ? previous.fromGodown : 0) + item.fromGodown), batches: sameDate ? addBatchUsage(previous.batches ?? createEmptyBatchUsage(), item.batches) : item.batches, batchUsage: roundQty((sameDate ? previous.batchUsage : 0) + item.totalBatchUsage), closingStock: item.closingStock, lastUpdated: record.entryDate });
     }
   }
   const stocks = Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));
   const total = (field: 'openingStock' | 'fromGodown' | 'batchUsage' | 'closingStock') => roundQty(stocks.reduce((sum, item) => sum + item[field], 0));
-  const summary: StockSummaryResponse = { source: 'supabase', kpis: { reportDate: selectedDate ?? records[0]?.entryDate ?? getISTDateString(0), totalOpeningStock: total('openingStock'), totalFromGodown: total('fromGodown'), totalBatchUsage: total('batchUsage'), totalClosingStock: total('closingStock'), activeMedicineCount: stocks.filter((item) => item.closingStock > 0).length }, stocks, recentSubmissions: records.slice(0, 50), completedSetsByDate, whatsappSummaryText: '' };
+  const summary: StockSummaryResponse = { source: 'supabase', kpis: { reportDate: selectedDate ?? records[0]?.entryDate ?? getISTDateString(0), totalOpeningStock: total('openingStock'), totalFromGodown: total('fromGodown'), totalBatchUsage: total('batchUsage'), totalClosingStock: total('closingStock'), activeMedicineCount: stocks.filter((item) => item.closingStock > 0).length }, stocks, recentSubmissions: selectedDate ? records : records.slice(0, 50), completedSetsByDate, whatsappSummaryText: '' };
   summary.whatsappSummaryText = formatLiveStockWhatsApp(summary);
   return summary;
 }
@@ -364,10 +375,30 @@ async function fetchSupabaseSummary(reportDateFilter?: string): Promise<StockSum
   const res = await fetch(`${url}/rest/v1/inventory_entries?select=*&order=created_at.desc`, { headers: supabaseHeaders(key) });
   if (!res.ok) throw new Error(`Supabase read failed with HTTP ${res.status}`);
   const rows = (await res.json()) as Array<{ id: string; entry_date: string; entry_type: EntryType; created_at: string; completed_sets: BatchGroupLabel[]; transfer_direction?: 'in' | 'out'; items: MedicineSubmissionItem[] }>;
-  const records: SubmissionRecord[] = rows.map((row) => ({ id: row.id, timestampIST: row.created_at, entryType: row.entry_type, entryDate: row.entry_date, rowsAppended: 1, completedSets: row.completed_sets ?? [], transferDirection: row.transfer_direction, items: (row.items ?? []).map((item) => ({ ...item, uom: getMedicineUom(item.medicineName) })), totalFromGodown: roundQty((row.items ?? []).reduce((sum, item) => sum + item.fromGodown, 0)), totalBatchUsage: roundQty((row.items ?? []).reduce((sum, item) => sum + item.totalBatchUsage, 0)), whatsappText: '' }));
+  const records: SubmissionRecord[] = rows.map((row) => ({ id: row.id, timestampIST: row.created_at, entryType: row.entry_type, entryDate: row.entry_date, rowsAppended: 1, completedSets: row.completed_sets ?? [], transferDirection: row.transfer_direction, items: (row.items ?? []).map((item) => ({ ...item, uom: item.uom ?? getMedicineUom(item.medicineName) })), totalFromGodown: roundQty((row.items ?? []).reduce((sum, item) => sum + item.fromGodown, 0)), totalBatchUsage: roundQty((row.items ?? []).reduce((sum, item) => sum + item.totalBatchUsage, 0)), whatsappText: '' }));
+  // A later entry can still contain the balance from before a set was
+  // deleted. Rebuild the requested day's running amounts from its movements.
+  // Keep earlier saved balances as the baseline, including manual adjustments.
+  const reportDate = reportDateFilter ?? records.reduce((latest, record) =>
+    record.entryDate > latest ? record.entryDate : latest, '');
+  const opening = new Map<string, number>();
+  const chronological = [...records].reverse().sort((a, b) => a.entryDate.localeCompare(b.entryDate));
+  for (const record of chronological) {
+    if (record.entryDate > reportDate) break;
+    for (const item of record.items) {
+      const key = item.medicineId || item.medicineName.toLowerCase();
+      if (record.entryDate === reportDate) {
+        item.expectedOpening = opening.get(key) ?? item.expectedOpening ?? item.effectiveOpening;
+        item.effectiveOpening = item.openingOverride ?? item.expectedOpening;
+        item.totalBatchUsage = sumBatches(item.batches);
+        item.closingStock = roundQty(item.effectiveOpening + item.fromGodown - item.totalBatchUsage);
+      }
+      opening.set(key, item.closingStock);
+    }
+  }
   for (const record of records) record.whatsappText = formatSubmissionWhatsApp(record);
-  const summary = buildSupabaseSummary(reportDateFilter ? records.filter((record) => record.entryDate === reportDateFilter) : records, reportDateFilter);
-  return summary;
+  const visible = reportDateFilter ? records.filter(record => record.entryDate === reportDateFilter) : chronological.reverse();
+  return buildSupabaseSummary(visible, reportDateFilter);
 }
 
 export async function fetchStockSummaryForDate(reportDate: string): Promise<StockSummaryResponse> {
@@ -496,59 +527,86 @@ export async function deleteInventoryItem(entryId: string, itemIndex: number): P
   if (items.length === 0) return deleteInventoryEntry(entryId);
   const update = await fetch(`${supabase.url}/rest/v1/inventory_entries?id=eq.${encodeURIComponent(entryId)}`, { method: 'PATCH', headers: supabaseHeaders(supabase.key, true), body: JSON.stringify({ items }) });
   if (!update.ok) throw new Error(`Medicine entry delete failed with HTTP ${update.status}`);
+  const removedId = row.items[itemIndex].medicineId;
+  if (removedId) await removeMedicineLinks(entryId, [removedId]);
   return fetchSupabaseSummary();
 }
 
-export async function deleteInventoryGroup(entryId: string, group: BatchGroupLabel): Promise<StockSummaryResponse> {
-  if (!/^[0-9a-f-]{36}$/i.test(entryId) || !VALID_BATCH_GROUPS.has(group)) throw new Error('Invalid batch group entry.');
-  const groupKey: keyof BatchUsage = ({
-    'B1&B3': 'b1b3', 'B2&B5': 'b2b5', 'B4&B6': 'b4b6', 'B8&B9': 'b8b9',
-    'B7&B10': 'b7b10', 'C1&C2': 'c1c2', 'G1&G2': 'g1g2',
-  } as Record<BatchGroupLabel, keyof BatchUsage>)[group];
-  const supabase = getSupabaseConfig();
-  if (!supabase.url || !supabase.key) throw new Error('Delete is available only with the database connection.');
-  const read = await fetch(`${supabase.url}/rest/v1/inventory_entries?id=eq.${encodeURIComponent(entryId)}&select=id,items,completed_sets`, { headers: supabaseHeaders(supabase.key) });
-  if (!read.ok) throw new Error(`Batch group read failed with HTTP ${read.status}`);
-  const rows = (await read.json()) as Array<{ id: string; items: MedicineSubmissionItem[]; completed_sets?: BatchGroupLabel[] }>;
-  const row = rows[0];
-  if (!row) throw new Error('Batch group entry was not found.');
+export function deleteInventoryGroup(entryId: string, group: BatchGroupLabel) {
+  return clearGroupUsage(entryId, group);
+}
 
-  const items = row.items.map((item) => {
-    const batches = { ...item.batches, [groupKey]: 0 };
+export async function deleteInventoryGroupItem(entryId: string, group: BatchGroupLabel, itemIndex: number) {
+  if (!Number.isSafeInteger(itemIndex) || itemIndex < 0) throw new Error('Invalid medicine entry.');
+  return clearGroupUsage(entryId, group, itemIndex);
+}
+
+async function clearGroupUsage(entryId: string, group: BatchGroupLabel, itemIndex?: number): Promise<StockSummaryResponse> {
+  const field = BATCH_FIELDS.find(candidate => candidate.label === group);
+  if (!/^[0-9a-f-]{36}$/i.test(entryId) || !field) throw new Error('Invalid batch group entry.');
+  const { url, key } = getSupabaseConfig();
+  if (!url || !key) throw new Error('Delete is available only with the database connection.');
+  const endpoint = `${url}/rest/v1/inventory_entries?id=eq.${entryId}`;
+  const read = await fetch(endpoint + '&select=id,items,completed_sets', { headers: supabaseHeaders(key) });
+  if (!read.ok) throw new Error('Could not load this set. Please try again.');
+  const [row] = await read.json() as Array<{ items: MedicineSubmissionItem[]; completed_sets?: BatchGroupLabel[] }>;
+  const applies = (item: MedicineSubmissionItem, index: number) =>
+    (itemIndex === undefined || index === itemIndex) && item.batches[field.key] > 0;
+  if (!row || !row.items.some(applies)) throw new Error('This entry has changed. Refresh this day and check again.');
+
+  const removed: string[] = [];
+  const changed: MedicineSubmissionItem[] = [];
+  const items = row.items.flatMap((item, index) => {
+    if (!applies(item, index)) return [item];
+    const batches = { ...item.batches, [field.key]: 0 };
     const totalBatchUsage = sumBatches(batches);
-    return { ...item, batches, totalBatchUsage, closingStock: roundQty(item.effectiveOpening + item.fromGodown - totalBatchUsage) };
-  }).filter((item) => item.openingOverride !== null || item.fromGodown !== 0 || item.totalBatchUsage !== 0);
-  const completedSets = (row.completed_sets ?? []).filter((value) => value !== group);
-  if (items.length === 0 && completedSets.length === 0) return deleteInventoryEntry(entryId);
-  const update = await fetch(`${supabase.url}/rest/v1/inventory_entries?id=eq.${encodeURIComponent(entryId)}`, { method: 'PATCH', headers: supabaseHeaders(supabase.key, true), body: JSON.stringify({ items, completed_sets: completedSets }) });
-  if (!update.ok) throw new Error(`Batch group delete failed with HTTP ${update.status}`);
+    if (item.openingOverride == null && !item.fromGodown && !totalBatchUsage) {
+      if (item.medicineId) removed.push(item.medicineId);
+      return [];
+    }
+    const updated = { ...item, batches, totalBatchUsage, closingStock: roundQty(item.effectiveOpening + item.fromGodown - totalBatchUsage) };
+    if (item.medicineId) changed.push(updated);
+    return [updated];
+  });
+  const completedSets = (row.completed_sets ?? []).filter(label =>
+    label !== group || items.some(item => item.batches[field.key] > 0));
+  // The foreign key cascades the linked medicines when the whole entry is empty.
+  if (!items.length && !completedSets.length) return deleteInventoryEntry(entryId);
+
+  const update = await fetch(endpoint, {
+    method: 'PATCH', headers: supabaseHeaders(key, true),
+    body: JSON.stringify({ items, completed_sets: completedSets }),
+  });
+  if (!update.ok) throw new Error('Could not delete this set. Please try again.');
+  // For shared entries, only change the affected medicine links.
+  if (removed.length) await removeMedicineLinks(entryId, removed);
+  if (changed.length) await saveMedicineLinks(entryId, changed);
   return fetchSupabaseSummary();
 }
 
-export async function deleteInventoryGroupItem(entryId: string, group: BatchGroupLabel, itemIndex: number): Promise<StockSummaryResponse> {
-  if (!/^[0-9a-f-]{36}$/i.test(entryId) || !VALID_BATCH_GROUPS.has(group) || !Number.isInteger(itemIndex) || itemIndex < 0) throw new Error('Invalid batch group medicine.');
-  const groupKey: keyof BatchUsage = ({
-    'B1&B3': 'b1b3', 'B2&B5': 'b2b5', 'B4&B6': 'b4b6', 'B8&B9': 'b8b9',
-    'B7&B10': 'b7b10', 'C1&C2': 'c1c2', 'G1&G2': 'g1g2',
-  } as Record<BatchGroupLabel, keyof BatchUsage>)[group];
-  const supabase = getSupabaseConfig();
-  if (!supabase.url || !supabase.key) throw new Error('Delete is available only with the database connection.');
-  const read = await fetch(`${supabase.url}/rest/v1/inventory_entries?id=eq.${encodeURIComponent(entryId)}&select=id,items,completed_sets`, { headers: supabaseHeaders(supabase.key) });
-  if (!read.ok) throw new Error(`Batch medicine read failed with HTTP ${read.status}`);
-  const rows = (await read.json()) as Array<{ id: string; items: MedicineSubmissionItem[]; completed_sets?: BatchGroupLabel[] }>;
-  const row = rows[0];
-  if (!row || itemIndex >= row.items.length) throw new Error('Batch medicine was not found.');
-  const items = row.items.map((item, index) => {
-    if (index !== itemIndex) return item;
-    const batches = { ...item.batches, [groupKey]: 0 };
-    const totalBatchUsage = sumBatches(batches);
-    return { ...item, batches, totalBatchUsage, closingStock: roundQty(item.effectiveOpening + item.fromGodown - totalBatchUsage) };
-  }).filter((item) => item.openingOverride !== null || item.fromGodown !== 0 || item.totalBatchUsage !== 0);
-  const completedSets = row.completed_sets ?? [];
-  if (items.length === 0 && completedSets.length === 0) return deleteInventoryEntry(entryId);
-  const update = await fetch(`${supabase.url}/rest/v1/inventory_entries?id=eq.${encodeURIComponent(entryId)}`, { method: 'PATCH', headers: supabaseHeaders(supabase.key, true), body: JSON.stringify({ items }) });
-  if (!update.ok) throw new Error(`Batch medicine delete failed with HTTP ${update.status}`);
-  return fetchSupabaseSummary();
+async function removeMedicineLinks(entryId: string, ids: string[]) {
+  const { url, key } = getSupabaseConfig();
+  const links = `${url}/rest/v1/inventory_entry_items`;
+  const result = await fetch(`${links}?entry_id=eq.${entryId}&medicine_id=in.(${encodeURIComponent(ids.join(','))})`,
+    { method: 'DELETE', headers: supabaseHeaders(key) });
+  if (!result.ok) throw new Error('Entry changed, but medicine links could not be updated. Refresh this day.');
+}
+
+async function saveMedicineLinks(entryId: string, items: MedicineSubmissionItem[]) {
+  const { url, key } = getSupabaseConfig();
+  const result = await fetch(`${url}/rest/v1/inventory_entry_items?on_conflict=entry_id,medicine_id`, {
+    method: 'POST', headers: { ...supabaseHeaders(key, true), Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify(items.map(item => inventoryItemRow(entryId, item))),
+  });
+  if (!result.ok) throw new Error('Entry saved, but medicine links could not be updated. Refresh this day.');
+}
+
+function inventoryItemRow(entryId: string, item: MedicineSubmissionItem) {
+  return {
+    entry_id: entryId, medicine_id: item.medicineId, uom: item.uom,
+    opening_override: item.openingOverride, effective_opening: item.effectiveOpening,
+    from_godown: item.fromGodown, ...item.batches, closing_stock: item.closingStock,
+  };
 }
 
 const VALID_ENTRY_TYPES = new Set<EntryType>([
@@ -577,9 +635,12 @@ export function validateSubmitPayload(body: unknown): SubmitPayload {
     throw new Error('At least one medicine item is required.');
   }
 
+  if (raw.editId != null && (typeof raw.editId !== 'string' || !/^[0-9a-f-]{36}$/i.test(raw.editId))) {
+    throw new Error('Invalid entry to edit.');
+  }
   const completedSets = normalizeBatchGroupList(raw.completedSets);
   const markGrindingComplete = Boolean(
-    raw.markGrindingComplete && completedSets.length > 0
+    (raw.markGrindingComplete ?? !!raw.editId) && completedSets.length > 0
   );
 
   const transferDirection =
@@ -655,19 +716,28 @@ export async function submitInventoryEntries(
   const timestampIST = getISTTimestampString();
   const sheetRows = buildSheetRows(payload, timestampIST);
 
-  const currentSummary = await fetchStockSummary();
-  const currentByName = new Map(
-    currentSummary.stocks.map((s) => [s.name.toLowerCase(), s])
-  );
-  const runningClosingByName = new Map<string, number>(
-    currentSummary.stocks.map((s) => [s.name.toLowerCase(), s.closingStock])
-  );
-
+  const supabase = getSupabaseConfig();
+  const connected = !!(supabase.url && supabase.key);
+  const [currentSummary, catalog] = await Promise.all([
+    connected && payload.editId ? fetchSupabaseSummary(payload.entryDate) : fetchStockSummary(),
+    connected ? fetchMedicineCatalog() : [],
+  ]);
+  const original = payload.editId ? currentSummary.recentSubmissions.find(s => s.id === payload.editId) : undefined;
+  if (connected && payload.editId && !original) throw new Error('Invalid entry. Refresh this day and try again.');
+  const catalogByName = new Map(catalog.map(m => [m.name.toLowerCase(), m]));
+  const seen = new Set<string>();
   const computedItems: MedicineSubmissionItem[] = payload.items.map((item) => {
     const key = item.medicineName.toLowerCase();
-    const current = currentByName.get(key);
-    const uom = current?.uom ?? getMedicineUom(item.medicineName);
-    const expectedOpening = runningClosingByName.get(key) ?? 0;
+    const prior = original?.items.find(i => i.medicineName.toLowerCase() === key);
+    const medicine = catalogByName.get(key);
+    const medicineId = prior?.medicineId ?? medicine?.id;
+    if (connected && !medicineId) throw new Error('Invalid medicine. Refresh the medicine list and try again.');
+    if (seen.has(medicineId ?? key)) throw new Error('Invalid duplicate medicine. Enter each medicine once.');
+    seen.add(medicineId ?? key);
+    const current = currentSummary.stocks.find(s => medicineId && s.id ? s.id === medicineId : s.name.toLowerCase() === key);
+    const uom = prior?.uom ?? medicine?.uom ?? current?.uom ?? getMedicineUom(item.medicineName);
+    // An edit replaces the original movement. Its closing stock already includes that movement.
+    const expectedOpening = prior?.expectedOpening ?? current?.closingStock ?? 0;
     const effectiveOpening =
       item.openingOverride !== null ? item.openingOverride : expectedOpening;
     const totalBatchUsage = sumBatches(item.batches);
@@ -681,10 +751,9 @@ export async function submitInventoryEntries(
       );
     }
 
-    runningClosingByName.set(key, closingStock);
-
     return {
-      medicineName: current?.name ?? item.medicineName,
+      medicineId,
+      medicineName: prior?.medicineName ?? medicine?.name ?? item.medicineName,
       uom,
       expectedOpening,
       openingOverride: item.openingOverride,
@@ -723,15 +792,8 @@ export async function submitInventoryEntries(
   };
   submission.whatsappText = formatSubmissionWhatsApp(submission);
 
-  const supabase = getSupabaseConfig();
-  if (supabase.url && supabase.key) {
-    const catalogResponse = await fetch(`${supabase.url}/rest/v1/medicines?select=id,name&is_active=eq.true`, { headers: supabaseHeaders(supabase.key) });
-    if (!catalogResponse.ok) throw new Error(`Medicine catalog read failed with HTTP ${catalogResponse.status}`);
-    const catalog = (await catalogResponse.json()) as Array<{ id: string; name: string }>;
-    const catalogByName = new Map(catalog.map((medicine) => [medicine.name.toLowerCase(), medicine.id]));
-    for (const item of computedItems) item.medicineId = catalogByName.get(item.medicineName.toLowerCase());
-    if (computedItems.some((item) => !item.medicineId)) throw new Error('A medicine is not linked to the database catalog. Refresh the medicine list and try again.');
-    const editTarget = payload.editId && /^[0-9a-f-]{36}$/i.test(payload.editId) ? payload.editId : '';
+  if (connected) {
+    const editTarget = payload.editId;
     const endpoint = editTarget
       ? `${supabase.url}/rest/v1/inventory_entries?id=eq.${encodeURIComponent(editTarget)}`
       : `${supabase.url}/rest/v1/inventory_entries`;
@@ -748,13 +810,14 @@ export async function submitInventoryEntries(
     });
     if (!res.ok) throw new Error(`Supabase save failed with HTTP ${res.status}`);
     const savedRows = (await res.json()) as Array<{ id: string }>;
-    const entryId = editTarget || savedRows[0]?.id;
-    if (entryId) {
-      await fetch(`${supabase.url}/rest/v1/inventory_entry_items?entry_id=eq.${encodeURIComponent(entryId)}`, { method: 'DELETE', headers: supabaseHeaders(supabase.key) });
-      const itemRows = computedItems.map((item) => ({ entry_id: entryId, medicine_id: item.medicineId, uom: item.uom, opening_override: item.openingOverride, effective_opening: item.effectiveOpening, from_godown: item.fromGodown, b1b3: item.batches.b1b3, b2b5: item.batches.b2b5, b4b6: item.batches.b4b6, b8b9: item.batches.b8b9, b7b10: item.batches.b7b10, c1c2: item.batches.c1c2, g1g2: item.batches.g1g2, closing_stock: item.closingStock }));
-      const itemResponse = await fetch(`${supabase.url}/rest/v1/inventory_entry_items`, { method: 'POST', headers: supabaseHeaders(supabase.key, true), body: JSON.stringify(itemRows) });
-      if (!itemResponse.ok) throw new Error(`Inventory item link failed with HTTP ${itemResponse.status}`);
+    const entryId = savedRows[0]?.id;
+    if (!entryId) throw new Error('Entry changed. Refresh this day and try again.');
+    submission.id = entryId;
+    if (original) {
+      const removed = original.items.flatMap(item => item.medicineId && !seen.has(item.medicineId) ? [item.medicineId] : []);
+      if (removed.length) await removeMedicineLinks(entryId, removed);
     }
+    await saveMedicineLinks(entryId, computedItems);
     const updatedStock = await fetchSupabaseSummary();
     return { ok: true, source: 'supabase', submission, sheetRows, updatedStock };
   }
